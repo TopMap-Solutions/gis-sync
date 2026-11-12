@@ -1,113 +1,91 @@
-# Treasury Building–Business Mapping
+# Central Hub GIS Sync
 
 ## Goal
 
-Build a small QGIS plugin for LGU Treasury staff to locate parcels/buildings,
-place business-permit points, and associate each business with a building.
-The prototype must work with sample data and store its results in a GeoPackage.
+Build and maintain a small QGIS plugin (`gis_sync`) that connects QGIS to a
+Central Hub installation so LGU staff can **load** the published, versioned
+spatial datasets and **submit edits back as versioned drafts** — without giving
+the desktop any direct access to PostGIS or Django models.
+
+The four datasets are **buildings, parcels, CLUP, and hazards**. The plugin
+discovers them from the server, loads the current (or a named) revision as
+in-memory EPSG:4326 layers, and can stage edited/new features as a draft
+revision for server-side review and publication.
 
 ## Supported environment
 
-- QGIS 3.0 or newer, with priority given to the current QGIS LTR
-- Python and PyQGIS supplied by QGIS
-- PyQt5 through `qgis.PyQt`; do not import a system PyQt installation
-- GeoPackage as the storage and exchange format
+- QGIS 3.0 or newer, with priority given to the current QGIS LTR.
+- Python and PyQGIS supplied by QGIS.
+- PyQt5 through `qgis.PyQt`; do not import a system PyQt installation.
+- Central Hub API v1 over HTTPS (loopback HTTP allowed for local development),
+  bearer-JWT authentication.
 
-Keep syntax compatible with the Python version bundled with the oldest supported
-QGIS release. Do not add Django, PostGIS, GeoServer, or network services unless
-the user explicitly expands the scope.
+Keep syntax compatible with the Python bundled with the oldest supported QGIS
+release. Do not add Django, PostGIS clients, a basemap dependency, or other
+network services to the plugin unless the user explicitly expands the scope.
 
-## Prototype workflow
+## Server contract (Central Hub API v1)
 
-1. Open or create the project GeoPackage.
-2. Load the `buildings` polygon layer and `businesses` point layer.
-3. Search by parcel ID, building name, owner, business ID, business name, or
-   business owner.
-4. Select a result and zoom the map to it.
-5. Select an existing business record or create one, then place its point.
-6. Find the building polygon intersecting the point and save its `building_id`.
-7. Flag points with no building match, multiple matches, missing IDs, or
-   duplicate IDs.
-8. Save/export the validated layers to a GeoPackage.
+- Auth: `POST /api/v1/auth/login/` returns `access` (JWT) + role claims.
+- Reads (integration surface):
+  - `GET /api/v1/capabilities/` — API version, auth mode, dataset + write flags.
+  - `GET /api/v1/datasets/` — catalog with per-dataset current revision.
+  - `GET /api/v1/datasets/<id>/features/` — cursor-paginated GeoJSON (EPSG:4326).
+- Writes: `POST /api/v1/datasets/<id>/submissions/` — **versioned draft only**,
+  gated on the server advertising
+  `submissions: {mode: "versioned-draft", datasets: [...]}` in capabilities.
+  The plugin never writes to the database and never publishes. Publication is a
+  server/operator decision.
 
-New records use a geometry-first interaction. **Add building** starts polygon
-capture; after the polygon is finished, QGIS collects its attributes and the
-plugin commits the new feature. **Add permit** starts point capture; after the
-map click, the plugin collects permit attributes and saves geometry, link, and
-status together. A command-status label must always explain what map action is
-active. Edit mode started by the plugin must end after successful creation.
-
-## Required data model
-
-### `buildings` polygon layer
-
-| Field | Type | Requirement |
-| --- | --- | --- |
-| `building_id` | text | required, unique, stable |
-| `parcel_id` | text | searchable |
-| `building_name` | text | searchable, optional |
-| `owner_name` | text | searchable, optional |
-| `height_m` | decimal | optional, non-negative |
-
-### `businesses` point layer
-
-| Field | Type | Requirement |
-| --- | --- | --- |
-| `business_id` | text | required, unique, stable |
-| `building_id` | text | nullable until matched |
-| `business_name` | text | required, searchable |
-| `owner_name` | text | searchable, optional |
-| `permit_no` | text | optional, searchable |
-| `match_status` | text | `matched`, `unmatched`, or `multiple` |
-
-Use text identifiers because LGU identifiers may contain leading zeroes,
-letters, or punctuation. Geometry is the source of the building match;
-`building_id` is the stored link used for reporting and validation.
+Dataset ids are exactly `buildings`, `parcels`, `clup`, `hazards`.
 
 ## Architecture rules
 
-- Put business rules, search normalization, matching decisions, and validation
-  in `treasury_mapper/core/`. This code must not import QGIS or Qt.
-- Put GeoPackage and layer access in `treasury_mapper/adapters/`.
-- Put QGIS map tools, dock widgets, and dialogs in `treasury_mapper/ui/`.
-- Keep the plugin entry point thin. UI handlers call core services rather than
-  containing matching or validation rules.
-- Use QGIS edit commands/transactions so edits can be undone when supported.
-- Do not create an empty permit record before its map point is chosen.
-- Only auto-commit an edit session that the plugin started. Preserve edit
-  sessions that were already active when a plugin command began.
-- Never use a display label or internal QGIS feature ID as a permanent link.
-- Reproject geometries to a common CRS before spatial matching.
-- If a point intersects more than one polygon, do not choose silently. Mark it
-  `multiple` and let the user choose a building.
+Three layers inside `gis_sync/` (see [`gis_sync/AGENTS.md`](gis_sync/AGENTS.md)):
 
-See `docs/architecture.md` and `docs/ui.md` before implementing a workflow.
+- `core/` — pure Python, no `qgis`/`Qt`. URL safety, capability negotiation,
+  catalog/feature parsing, and the draft-submission contract. Unit-tested
+  without QGIS.
+- `adapters/` — the only code that touches QGIS and the network. HTTP goes
+  through `QgsNetworkAccessManager` (inherits QGIS TLS/proxy). No plaintext temp
+  files; geometry is reprojected to EPSG:4326 before submission.
+- `ui/` — dock widget and dialogs. UI handlers call `core` for every decision
+  and `adapters` for I/O; no business rules live here.
+- Keep the plugin entry point (`plugin.py`) thin.
+
+## Security rules
+
+- Enforce HTTPS except explicit loopback (`is_allowed_server_url`).
+- Keep the access token in memory only; clear it on disconnect. Never persist
+  the password — only the non-secret server URL is saved via `QSettings`.
+- Validate every outbound payload in `core` before it reaches `adapters`.
+- Strip server-managed lineage fields (`id`, `source_ref`) from submissions and
+  require each dataset's stable identifier, unique within the batch.
+- Confirm before any outward-facing write.
+- Use only synthetic records in fixtures and docs. Never commit live owner,
+  parcel, permit, token, or credential data.
 
 ## Development workflow
 
 - Preserve unrelated user changes in the working tree.
-- Add or update tests for core behavior. Core tests run without QGIS.
-- Put QGIS-dependent integration and dock tests in `tests/qgis/`. They must use
-  synthetic in-memory layers and the offscreen Qt platform.
-- Use only synthetic records. Never commit live taxpayer, owner, permit, or
-  credential data.
-- Demo setup adds Google Hybrid as an XYZ basemap when it is available. Treat
-  it as an online convenience layer; core drawing must still work if it fails.
-- Package `treasury_mapper/icon.svg` and use it for plugin and dock branding.
-- Run `make test` before packaging. It is the required full test gate and runs
-  both the core and PyQGIS suites.
-- Run `make test-core` for the QGIS-independent unit suite alone.
-- Run `make test-qgis` for layer, geometry, persistence, and dock UI tests.
-- Do not create a release ZIP when any test is failing.
-- Verify metadata and imports on the oldest practical supported QGIS version,
-  and manually smoke-test on the current QGIS LTR before release.
+- Add/update `core` behavior tests in `tests/unit/` — they must run without QGIS.
+- Put QGIS-boundary tests in `tests/qgis/` using synthetic in-memory layers and
+  the offscreen Qt platform.
+- Run `make test` (the full gate: core + PyQGIS) before packaging.
+  `make test-core` and `make test-qgis` run the suites individually.
+- Do not create a release ZIP when any test is failing. `make package` runs the
+  gate, then zips `gis_sync/`.
+- Verify metadata and imports on the oldest practical supported QGIS version and
+  smoke-test on the current QGIS LTR before release.
 
 ## Definition of done
 
-- The plugin installs from a ZIP or local plugin folder.
-- Sample building and business layers load from a GeoPackage.
-- Search finds either record type and zooms to a selection.
-- A business point can be placed or moved and associated with a building.
-- Unmatched, multiply matched, missing-ID, and duplicate-ID records are shown.
-- Results save to a GeoPackage and reopen without losing links.
+- The plugin installs from the ZIP or a local plugin folder.
+- Login, capability verification, and dataset discovery work against a v1 server.
+- Any of the four datasets loads as an EPSG:4326 layer and zooms/renders.
+- Edited/new features validate client-side and submit as a versioned draft when
+  the server advertises the write workflow; the submit UI stays disabled and
+  explains why when it does not.
+- Tokens stay in memory, passwords are never persisted, and no plaintext temp
+  files are written.
 - `make test` passes and README installation steps have been verified.

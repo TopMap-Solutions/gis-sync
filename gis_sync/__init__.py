@@ -3,6 +3,6 @@
 
 def classFactory(iface):
     """Create the plugin instance. QGIS calls this function."""
-    from .plugin import TreasuryMapperPlugin
+    from .plugin import GisSyncPlugin
 
-    return TreasuryMapperPlugin(iface)
+    return GisSyncPlugin(iface)

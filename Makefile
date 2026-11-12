@@ -1,5 +1,5 @@
-PLUGIN=treasury_mapper
-VERSION=0.2.3
+PLUGIN=gis_sync
+VERSION=0.4.0
 DIST=dist/$(PLUGIN)-$(VERSION).zip
 
 .PHONY: test test-core test-qgis package clean

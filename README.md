@@ -1,107 +1,78 @@
-# Treasury Building–Business Mapper
+# Central Hub GIS Sync
 
-A QGIS plugin for mapping building footprints and geotagging business
-permit records. It is intended for an LGU Treasury workflow where business
-records need a reliable spatial link to a building or parcel.
+Central Hub GIS Sync is a QGIS Data Manager plugin for authenticated, versioned
+LGU spatial data. It connects QGIS to a Central Hub installation and loads
+published parcels, CLUP/zoning, buildings, and hazards without giving desktop
+clients direct access to PostGIS or Django models.
 
-Version 0.2.3 provides the installable plugin shell and map-first working UI. It can
-search compatible loaded layers, zoom to results, add a business record, place
-or move its point, intersect it with a building, and validate core attributes.
+## Current implementation
 
-## Intended workflow
+The plugin provides:
 
-1. Load a GeoPackage containing building polygons and business records.
-2. Search by parcel, building, owner, business, or permit number.
-3. Zoom to a result.
-4. Click **Add permit**, place its point, and then enter its details.
-5. Automatically associate the point with the building it intersects.
-6. Review unmatched, ambiguous, and duplicate records.
-7. Save the result as a GeoPackage.
+- Central Hub login through the versioned `/api/v1/auth/login/` JWT endpoint;
+- `/api/v1/capabilities/` compatibility verification;
+- authorized dataset catalog and current-revision discovery;
+- cursor-paginated GeoJSON loading into in-memory EPSG:4326 QGIS layers;
+- in-memory access tokens and no plaintext password persistence; and
+- a versioned **draft submission** workflow: pick a loaded Central Hub layer,
+  optionally restrict to selected features, add a review note, and submit the
+  (reprojected, validated) features to `/api/v1/datasets/<id>/submissions/`.
+  The submit controls stay disabled until Central Hub advertises
+  `submissions: {mode: "versioned-draft", datasets: [...]}` in its capabilities,
+  and every submission is confirmed in a dialog before it leaves QGIS.
 
-See [Architecture](docs/architecture.md), [UI specification](docs/ui.md), and
-[implementation plan](docs/implementation-plan.md).
+### Write contract
 
-## Data fields
+Submissions validate in pure Python before any network call: geometry is
+required, the dataset's stable identifier (e.g. `building_id`) is required and
+must be unique within the batch, numeric fields must be non-negative, and
+server-managed lineage fields (`id`, `source_ref`) are stripped so an edited
+layer can never overwrite provenance. The plugin posts a draft against a known
+base revision and never publishes — publication remains a server/operator
+decision.
 
-The `buildings` polygon layer uses `building_id`, `parcel_id`,
-`building_name`, `owner_name`, and `height_m`.
+Central Hub's proposed `/api/v1/` routes are not implemented in the server yet.
+Login will therefore succeed against today's server, but capability discovery
+will fail clearly until the read-only v1 API is deployed. The plugin does not
+fall back to session cookies or pretend browser-only GIS routes support JWT.
 
-The `businesses` point layer uses `business_id`, `building_id`,
-`business_name`, `owner_name`, `permit_no`, and `match_status`.
+## Safety model
 
-IDs are text values so leading zeroes and local numbering formats are retained.
+- Use the approved LAN HTTPS origin. Plain HTTP is allowed only for loopback
+  development (`127.0.0.1`, `localhost`, or `::1`).
+- Passwords and JWTs are kept in memory and are never stored in the QGIS project.
+- Only the non-secret server URL is saved in QGIS settings.
+- Dataset writes must use submissions with a base revision, idempotency key,
+  server validation, and explicit publication.
+- Local edits are never reported as saved to Central Hub before the server
+  returns a committed revision.
 
-## Developer setup
-
-The core code has no third-party dependency. Run its tests with:
-
-```bash
-python3 -m unittest discover -s tests/unit -v
-```
-
-On a machine with QGIS and PyQGIS installed, run the complete suite with:
-
-```bash
-make test
-```
-
-This includes headless QGIS tests for layer schemas, spatial association,
-record persistence, ribbon switching, and active-mode search.
-
-QGIS supplies PyQGIS and Qt; they should not be installed from PyPI. The plugin
-will import Qt through `qgis.PyQt` for compatibility with QGIS 3.x.
-
-## Build the installable ZIP
-
-From the repository root, run:
+## Build and test
 
 ```bash
+make test-core
+make test-qgis
 make package
 ```
 
-This creates `dist/treasury_mapper-0.2.3.zip` with the required top-level
-`treasury_mapper` directory.
+`make package` runs the full test gate and creates `dist/gis_sync-0.3.1.zip`
+with `gis_sync/` as its top-level plugin directory.
 
-## QGIS installation
+## Install
 
-The release artifact will be a ZIP whose top-level directory is
-`treasury_mapper`. In QGIS:
+In QGIS, open **Plugins > Manage and Install Plugins > Install from ZIP**, choose
+the generated ZIP, enable **Central Hub GIS Sync**, then open **Plugins > GIS
+Sync**. Enter the approved Central Hub HTTPS URL and staff credentials.
 
-1. Open **Plugins > Manage and Install Plugins**.
-2. Choose **Install from ZIP**.
-3. Select the release ZIP and confirm installation.
-4. Enable **Treasury Building–Business Mapper** in the Installed tab.
-5. Open it from **Plugins > Treasury Mapper**.
+For development, copy or symlink `gis_sync/` into the active QGIS profile's
+`python/plugins/` directory.
 
-To try it without preparing data, click **Create empty demo layers**. This also
-adds an online Google Hybrid XYZ basemap when available. Choose **Buildings**,
-click **Add building**, draw its corners, and right-click to finish. Then choose
-**Permits**, click **Add permit**, click the permit location, and enter its
-details. Each creation command commits its new feature and ends the edit mode
-that it started. Demo layers are held in memory; use QGIS **Export > Save
-Features As** to save them to a GeoPackage.
+## Compatibility
 
-For development, copy or symlink `treasury_mapper/` into the active QGIS
-profile's `python/plugins/` directory, restart QGIS, then enable the plugin.
-Typical profile locations are:
+The plugin imports Qt only through `qgis.PyQt` and targets QGIS 3.0+ while giving
+priority to the current QGIS LTR. The HTTP adapter uses
+`QgsNetworkAccessManager` so QGIS proxy and TLS configuration is respected.
 
-- Linux: `~/.local/share/QGIS/QGIS3/profiles/default/python/plugins/`
-- Windows: `%APPDATA%\\QGIS\\QGIS3\\profiles\\default\\python\\plugins\\`
-- macOS: `~/Library/Application Support/QGIS/QGIS3/profiles/default/python/plugins/`
-
-## Using existing layers
-
-Load a polygon layer containing the documented building fields and a point
-layer containing the business fields. Choose both layers in the dock. The dock
-shows missing fields and enables its actions once the schemas are valid.
-
-## Compatibility target
-
-The minimum declared target is QGIS 3.0. Development should also be checked on
-the current QGIS LTR. APIs unavailable in 3.0 need a compatible path or an
-explicit release-note limitation.
-
-## Privacy
-
-Only synthetic sample records belong in this repository. Real taxpayer,
-business-owner, and permit data must stay in the LGU-controlled environment.
+Only synthetic records belong in this repository. Real parcel, owner, building,
+planning, hazard, credential, and token data must remain inside the controlled
+LGU environment.

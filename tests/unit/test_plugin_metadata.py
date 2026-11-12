@@ -6,7 +6,7 @@ import unittest
 class PluginMetadataTest(unittest.TestCase):
     def test_qgis_metadata_contains_required_release_fields(self):
         project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-        metadata_path = os.path.join(project_root, "treasury_mapper", "metadata.txt")
+        metadata_path = os.path.join(project_root, "gis_sync", "metadata.txt")
         parser = configparser.ConfigParser()
         loaded = parser.read(metadata_path)
 
@@ -15,7 +15,7 @@ class PluginMetadataTest(unittest.TestCase):
         for field in ("name", "description", "version", "qgisMinimumVersion", "author"):
             self.assertTrue(parser.get("general", field).strip(), field)
         self.assertEqual("3.0", parser.get("general", "qgisMinimumVersion"))
-        icon_path = os.path.join(project_root, "treasury_mapper", parser.get("general", "icon"))
+        icon_path = os.path.join(project_root, "gis_sync", parser.get("general", "icon"))
         self.assertTrue(os.path.isfile(icon_path))
 
 
