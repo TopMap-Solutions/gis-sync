@@ -61,6 +61,25 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual("BUILDINGS", rows[0]["name"])
         self.assertIsNone(rows[0]["current_revision"])
 
+    def test_catalog_is_restricted_to_capability_negotiation(self):
+        rows = normalize_catalog(
+            {"datasets": [
+                {"id": "parcels", "current_revision": "parcels:7"},
+                {"id": "buildings", "current_revision": "buildings:current"},
+            ]},
+            ["parcels"],
+        )
+        self.assertEqual(["parcels"], [row["id"] for row in rows])
+
+    def test_current_central_hub_read_only_capabilities(self):
+        capabilities = validate_capabilities({
+            "api_version": "1.0",
+            "authentication": "bearer-jwt",
+            "datasets": ["parcels", "clup", "buildings", "hazards"],
+            "supports_submissions": False,
+        })
+        self.assertEqual(set(), submission_datasets(capabilities))
+
     def test_page_merge_deduplicates_stable_ids(self):
         first = {"type": "FeatureCollection", "features": [
             {"type": "Feature", "id": "a", "properties": {}, "geometry": None}

@@ -14,7 +14,7 @@ The plugin provides:
 - authorized dataset catalog and current-revision discovery;
 - cursor-paginated GeoJSON loading into in-memory EPSG:4326 QGIS layers;
 - in-memory access tokens and no plaintext password persistence; and
-- a versioned **draft submission** workflow: pick a loaded Central Hub layer,
+- a capability-gated versioned **draft submission** workflow: pick a loaded Central Hub layer,
   optionally restrict to selected features, add a review note, and submit the
   (reprojected, validated) features to `/api/v1/datasets/<id>/submissions/`.
   The submit controls stay disabled until Central Hub advertises
@@ -31,10 +31,14 @@ layer can never overwrite provenance. The plugin posts a draft against a known
 base revision and never publishes — publication remains a server/operator
 decision.
 
-Central Hub's proposed `/api/v1/` routes are not implemented in the server yet.
-Login will therefore succeed against today's server, but capability discovery
-will fail clearly until the read-only v1 API is deployed. The plugin does not
-fall back to session cookies or pretend browser-only GIS routes support JWT.
+Central Hub currently implements the JWT-authenticated read surface at
+`/api/v1/`: login, capabilities, dataset catalog, and paginated GeoJSON feature
+reads. Its capabilities response currently advertises `supports_submissions:
+false`, so this plugin loads published datasets but keeps all submission controls
+disabled. If Central Hub later advertises the `versioned-draft` contract, the
+same controls become available without bypassing server-side review. The plugin
+does not fall back to session cookies or treat browser-only GIS routes as JWT
+APIs.
 
 ## Safety model
 
@@ -42,8 +46,8 @@ fall back to session cookies or pretend browser-only GIS routes support JWT.
   development (`127.0.0.1`, `localhost`, or `::1`).
 - Passwords and JWTs are kept in memory and are never stored in the QGIS project.
 - Only the non-secret server URL is saved in QGIS settings.
-- Dataset writes must use submissions with a base revision, idempotency key,
-  server validation, and explicit publication.
+- Dataset writes must use capability-advertised draft submissions with a base
+  revision and server validation; publication remains an operator decision.
 - Local edits are never reported as saved to Central Hub before the server
   returns a committed revision.
 
@@ -55,7 +59,7 @@ make test-qgis
 make package
 ```
 
-`make package` runs the full test gate and creates `dist/gis_sync-0.3.1.zip`
+`make package` runs the full test gate and creates `dist/gis_sync-0.4.0.zip`
 with `gis_sync/` as its top-level plugin directory.
 
 ## Install

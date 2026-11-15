@@ -10,7 +10,7 @@ QGIS dock
   -> dataset catalog / edit-session services
   -> Central Hub API adapter (QgsNetworkAccessManager)
   -> JWT /api/v1 endpoints
-  -> server selectors and versioned submission services
+  -> server selectors for published datasets
 ```
 
 ## Package boundaries
@@ -30,8 +30,9 @@ server, dataset, and revision metadata. Network calls use
 
 ## Read workflow
 
-1. Log in through `/api/auth/login/`.
-2. verify `/api/v1/capabilities/` and supported API major version;
+1. Log in through `/api/v1/auth/login/`;
+2. verify `/api/v1/capabilities/`, bearer-JWT authentication, and the supported
+   API major version;
 3. discover authorized datasets and current revisions;
 4. read cursor-paginated EPSG:4326 GeoJSON;
 5. deduplicate stable feature IDs and create QGIS layers without plaintext temp
@@ -40,12 +41,14 @@ server, dataset, and revision metadata. Network calls use
 
 ## Write workflow
 
-Writes are versioned submissions, never direct CRUD. A submission carries an
-explicit CRS, stable IDs, base revision, client version, and durable idempotency
-key. The server creates a draft, validates it, reports feature/field errors, and
-publishes only after an authorized explicit action. A stale base revision keeps
-local edits and requires refresh/rebase; it never overwrites newer data.
+The installed Central Hub v1 integration is currently read-only and advertises
+`supports_submissions: false`. The plugin therefore disables submission controls
+while still allowing authenticated catalog discovery and dataset loading.
 
-The initial rebuilt client implements authentication, compatibility, catalog,
-pagination, and layer loading. Submission UI remains guarded until Central Hub's
-target `/api/v1/submissions/` contract is deployed.
+The plugin contains a guarded client for the planned versioned-draft workflow at
+`POST /api/v1/datasets/<id>/submissions/`. It can be enabled only by a future
+capabilities document containing
+`submissions: {mode: "versioned-draft", datasets: [...]}`. Draft payloads carry
+stable IDs and a base revision, are validated before transport, and never publish
+or write directly to the database. The current server does not expose that write
+endpoint, so no write request is made.

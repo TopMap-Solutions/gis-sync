@@ -1,48 +1,35 @@
-# Implementation plan
+# Implementation and release status
 
-## Milestone 1: repository and rules
+## Available now
 
-- Define field names, record models, match states, validation, and search.
-- Add QGIS-independent unit tests.
-- Document architecture, UI, compatibility, and installation.
+- Installable QGIS plugin shell with dock, menu, and toolbar action.
+- HTTPS-only Central Hub origins, with loopback HTTP for local development.
+- JWT login through `POST /api/v1/auth/login/` with credentials and tokens kept
+  in memory.
+- Capability negotiation and server-authoritative dataset discovery.
+- Cursor-paginated EPSG:4326 GeoJSON loading for parcels, CLUP, buildings, and
+  hazards through `QgsNetworkAccessManager`.
+- In-memory QGIS layers with loaded dataset and revision metadata.
+- Capability-gated draft-submission client code. The current server is read-only,
+  so the UI keeps this workflow disabled.
 
-Exit: core tests pass without QGIS and the data model is stable.
+## Required before enabling writes
 
-## Milestone 2: installable plugin shell
+- Central Hub must implement `POST /api/v1/datasets/<id>/submissions/`.
+- Its capabilities response must advertise
+  `submissions: {mode: "versioned-draft", datasets: [...]}`.
+- Server contract tests must cover authorization, validation, version allocation,
+  review state, conflict handling, and publication separation.
+- QGIS smoke testing must confirm that edited/new geometries are reprojected to
+  EPSG:4326 and submitted only after user confirmation.
 
-- Add QGIS plugin metadata and class factory.
-- Add the dock widget, menu/toolbar action, and layer selectors.
-- Package a ZIP QGIS can install.
+## Release checklist
 
-Exit: the plugin installs on the target QGIS LTR and opens its dock.
-
-## Milestone 3: GeoPackage and search
-
-- Create/open required layers and verify fields.
-- Add synthetic sample data.
-- Search either layer, select results, and zoom to geometry.
-
-Exit: every documented field is searchable and results zoom reliably.
-
-## Milestone 4: geotag and associate
-
-- Add the point placement/move map tool.
-- Use a spatial index and exact intersection to find buildings.
-- Handle zero, one, and multiple matches and update atomically.
-
-Exit: a business can be placed, linked, saved, reopened, and moved.
-
-## Milestone 5: validation and export
-
-- Implement issue list and zoom-to-issue.
-- Validate identifiers, attributes, stored links, and spatial matches.
-- Export both layers to a selected GeoPackage.
-
-Exit: all prototype workflow steps work with sample data.
-
-## Milestone 6: compatibility and release
-
-- Run core and QGIS integration tests.
-- Smoke-test on current QGIS LTR and the oldest practical supported build.
-- Verify installation instructions and create the installable ZIP.
+1. Run `make test` and require both core and offscreen QGIS suites to pass.
+2. Smoke-test login and loading against an isolated Central Hub v1 installation.
+3. Verify installation on the current QGIS LTR and the oldest practical supported
+   QGIS version.
+4. Run `make package`; it reruns the test gate before creating the ZIP.
+5. Install `dist/gis_sync-0.4.0.zip` through QGIS and repeat the basic connection
+   and dataset-loading check.
 

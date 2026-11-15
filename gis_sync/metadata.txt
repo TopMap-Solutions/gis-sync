@@ -1,12 +1,12 @@
 [general]
 name=Central Hub GIS Sync
-description=Authenticate with Central Hub, load versioned parcel, CLUP, building, and hazard datasets, and submit edits back as versioned drafts.
+description=Authenticate with Central Hub and load published parcel, CLUP, building, and hazard datasets; draft writes remain capability-gated.
 version=0.4.0
 qgisMinimumVersion=3.0
 icon=icon.svg
 author=TopMap Solutions
 email=
-about=QGIS Data Manager for discovering, loading, validating, and safely submitting Central Hub GIS datasets. Writes use capability-gated versioned draft submissions; the plugin never writes to the database directly.
+about=QGIS Data Manager for discovering and loading published Central Hub GIS datasets. The current server integration is read-only; future versioned draft submissions remain capability-gated and never write directly to the database.
 category=Database
 tags=central hub,gis sync,parcels,clup,buildings,hazards,geopackage
 experimental=True

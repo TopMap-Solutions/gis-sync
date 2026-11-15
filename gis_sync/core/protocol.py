@@ -75,13 +75,24 @@ def validate_capabilities(payload):
     return result
 
 
-def normalize_catalog(payload):
+def normalize_catalog(payload, advertised_datasets=None):
+    """Normalize the catalog, optionally restricting it to negotiated ids.
+
+    The capabilities document is the server's integration contract.  A catalog
+    entry that was not advertised there must not silently become available in
+    the UI, even when its id is otherwise known to this plugin.
+    """
     rows = payload.get("datasets") if isinstance(payload, dict) else payload
     if not isinstance(rows, list):
         raise ProtocolError("Central Hub returned an invalid dataset catalog.")
+    allowed = set(DATASETS)
+    if advertised_datasets is not None:
+        if not isinstance(advertised_datasets, (list, tuple, set)):
+            raise ProtocolError("Central Hub advertised an invalid dataset list.")
+        allowed.intersection_update(advertised_datasets)
     normalized = []
     for row in rows:
-        if not isinstance(row, dict) or row.get("id") not in DATASETS:
+        if not isinstance(row, dict) or row.get("id") not in allowed:
             continue
         item = dict(row)
         item.setdefault("name", item["id"].upper() if item["id"] != "clup" else "CLUP")

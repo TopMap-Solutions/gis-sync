@@ -25,6 +25,11 @@ class CentralHubClient(object):
         self.access_token = None
         self.identity = None
 
+    def disconnect(self):
+        """Forget all authentication state held by this client."""
+        self.access_token = None
+        self.identity = None
+
     def _url(self, path, query=None):
         url = urljoin(self.base_url, path.lstrip("/"))
         if query:
@@ -68,6 +73,8 @@ class CentralHubClient(object):
         return payload
 
     def login(self, username, password):
+        # A failed re-login must never leave an older bearer token active.
+        self.disconnect()
         payload = self._request(
             "POST", "/api/v1/auth/login/",
             {"username": username, "password": password}, authenticated=False,

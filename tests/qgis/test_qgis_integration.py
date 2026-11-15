@@ -5,7 +5,7 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from qgis.PyQt.QtWidgets import QMainWindow
+from qgis.PyQt.QtWidgets import QMainWindow, QToolButton
 from qgis.core import QgsApplication, QgsProject
 from qgis.gui import QgsMessageBar
 
@@ -128,6 +128,12 @@ class PluginLifecycleTest(unittest.TestCase):
     def test_dock_is_gis_sync_not_treasury(self):
         dock = GisSyncDock(self.iface)
         self.assertEqual("Central Hub GIS Sync", dock.windowTitle())
+        sections = dock.findChildren(QToolButton, "sectionToggle")
+        self.assertEqual(3, len(sections))
+        self.assertEqual([True, True, False], [section.isChecked() for section in sections])
+        self.assertTrue(dock.dataset_section.isHidden())
+        self.assertTrue(dock.submit_section.isHidden())
+        self.assertFalse(dock.login_section.isHidden())
         self.assertFalse(dock.load_button.isEnabled())
         self.assertFalse(dock.submit_button.isEnabled())
         dock.cleanup()
@@ -157,6 +163,26 @@ class PluginLifecycleTest(unittest.TestCase):
         dock._refresh_submit_state()
         self.assertTrue(dock.submit_button.isEnabled())
         dock.client = None
+        dock.cleanup()
+        dock.deleteLater()
+        QgsProject.instance().clear()
+
+    def test_loaded_layer_can_enter_qgis_edit_mode(self):
+        dock = GisSyncDock(self.iface)
+        collection = {
+            "type": "FeatureCollection",
+            "features": [{
+                "type": "Feature",
+                "properties": {"building_id": "B-EDIT"},
+                "geometry": {"type": "Point", "coordinates": [125.0, 7.0]},
+            }],
+        }
+        layer = load_feature_collection("Editable Central Hub layer", collection)
+        dock.active_layer_id = layer.id()
+        dock.edit_button.setEnabled(True)
+        dock.start_editing()
+        self.assertTrue(layer.isEditable())
+        self.assertFalse(dock.edit_button.isEnabled())
         dock.cleanup()
         dock.deleteLater()
         QgsProject.instance().clear()
