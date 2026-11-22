@@ -6,7 +6,7 @@ except ImportError:  # pragma: no cover
     from urlparse import urlparse
 
 SUPPORTED_API_MAJOR = 1
-DATASETS = ("parcels", "clup", "buildings", "hazards")
+DATASETS = ("parcels", "clup", "buildings", "hazards", "business_permits")
 
 # Server-advertised write mode the plugin speaks. Any other value disables the
 # submission UI rather than guessing at an unknown write contract.
@@ -50,18 +50,27 @@ WRITABLE_FIELDS = {
         "hazard_id", "hazard_type", "severity", "source_agency",
         "barangay_name", "year", "remarks",
     ),
+    "business_permits": (
+        "account_number", "registered_name", "trade_name", "ownership_type",
+        "office_type", "status", "year_started", "year_ended",
+        "barangay_name", "address_line",
+    ),
 }
 REQUIRED_FIELDS = {
     "parcels": ("parcel_id", "owner_name", "barangay_name", "year"),
     "buildings": ("building_id", "owner_name", "barangay_name", "year"),
     "clup": ("zone_id", "zone_name", "year"),
     "hazards": ("hazard_id", "hazard_type", "year"),
+    "business_permits": (
+        "account_number", "registered_name", "barangay_name", "address_line"
+    ),
 }
 NON_NEGATIVE_FIELDS = {
     "parcels": ("area_sqm", "assessed_value", "year"),
     "buildings": ("height_m", "levels", "year"),
     "clup": ("year",),
     "hazards": ("year",),
+    "business_permits": ("year_started", "year_ended"),
 }
 
 # Presentation metadata is kept in core so the QGIS adapter and UI use the same
@@ -105,6 +114,18 @@ FIELD_DEFINITIONS = {
         ("barangay_name", "Barangay", "text", False),
         ("year", "Data Year", "integer", True),
         ("remarks", "Remarks", "multiline", False),
+    ),
+    "business_permits": (
+        ("account_number", "Account Number", "text", True),
+        ("registered_name", "Registered Name", "text", True),
+        ("trade_name", "Trade Name", "text", False),
+        ("ownership_type", "Ownership Type", "choice", False),
+        ("office_type", "Office Type", "choice", False),
+        ("status", "Status", "choice", False),
+        ("year_started", "Year Started", "integer", False),
+        ("year_ended", "Year Ended", "integer", False),
+        ("barangay_name", "Barangay", "text", True),
+        ("address_line", "Address", "text", True),
     ),
 }
 

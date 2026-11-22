@@ -28,7 +28,8 @@ network services to the plugin unless the user explicitly expands the scope.
 
 - Auth: `POST /api/v1/auth/login/` returns `access` (JWT) + role claims.
 - Reads (integration surface):
-  - `GET /api/v1/capabilities/` — API version, auth mode, dataset + write flags.
+  - `GET /api/v1/capabilities/` — API version, LGU name, auth mode, dataset +
+    write flags.
   - `GET /api/v1/datasets/` — catalog with per-dataset current revision.
   - `GET /api/v1/datasets/<id>/features/` — cursor-paginated GeoJSON (EPSG:4326).
 - Writes: `POST /api/v1/datasets/<id>/submissions/` — **versioned draft only**,
@@ -37,7 +38,8 @@ network services to the plugin unless the user explicitly expands the scope.
   The plugin never writes to the database and never publishes. Publication is a
   server/operator decision.
 
-Dataset ids are exactly `buildings`, `parcels`, `clup`, `hazards`.
+Dataset ids are exactly `buildings`, `parcels`, `clup`, `hazards`, and
+`business_permits`.
 
 ## Architecture rules
 
@@ -52,6 +54,36 @@ Three layers inside `gis_sync/` (see [`gis_sync/AGENTS.md`](gis_sync/AGENTS.md))
 - `ui/` — dock widget and dialogs. UI handlers call `core` for every decision
   and `adapters` for I/O; no business rules live here.
 - Keep the plugin entry point (`plugin.py`) thin.
+
+## UI rules
+
+- Use native QGIS and Qt controls from `qgis.PyQt`.
+- Use QGIS theme icons through `QgsApplication.getThemeIcon` when available.
+- Follow the active QGIS theme. Do not add web-style QSS skins, cards,
+  gradients, branded button colors, oversized type, or decorative panels.
+- Keep layouts compact. Group each label with its control and keep related
+  actions together.
+- Use Qt layout managers for placement. Prefer `QFormLayout` for labeled fields
+  and standard box layouts for action rows; do not position controls manually.
+- Put account actions such as `Log out` in the header. Do not create a separate
+  status row when the QGIS message bar can report progress.
+- Place the main action immediately after its inputs. Keep secondary actions
+  beside it or directly below it, using consistent native spacing.
+- In a narrow dock, stack full-width action buttons vertically. Do not place two
+  long actions in columns.
+- Pin each tab's content to the top. Use spacing only between field groups and
+  action groups; do not let layouts distribute empty height between controls.
+- Size main tab actions to about 1.4 times the native Qt button height. Keep the
+  gap before an action group at about 1.4 times the native vertical spacing.
+- Check the dock at its minimum supported width. Controls must not clip,
+  overflow, or create horizontal scrolling.
+- Use short, plain labels such as `Save`, `Refresh`, `Log out`, and `Selected`.
+- Avoid user-facing protocol terms such as capability, payload, submission,
+  lineage, advertised workflow, and versioned draft.
+- Do not add helper paragraphs, slogans, repeated instructions, or status text
+  when a short label, tooltip, or QGIS message-bar notice is enough.
+- Keep required confirmation and error messages short and specific.
+- Do not remove security checks merely to simplify the wording.
 
 ## Security rules
 
@@ -82,7 +114,7 @@ Three layers inside `gis_sync/` (see [`gis_sync/AGENTS.md`](gis_sync/AGENTS.md))
 
 - The plugin installs from the ZIP or a local plugin folder.
 - Login, capability verification, and dataset discovery work against a v1 server.
-- Any of the four datasets loads as an EPSG:4326 layer and zooms/renders.
+- Any supported dataset loads as an EPSG:4326 layer and zooms/renders.
 - Edited/new features validate client-side and submit as a versioned draft when
   the server advertises the write workflow; the submit UI stays disabled and
   explains why when it does not.

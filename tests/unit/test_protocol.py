@@ -96,7 +96,7 @@ class ProtocolTest(unittest.TestCase):
         capabilities = validate_capabilities({
             "api_version": "1.0",
             "authentication": "bearer-jwt",
-            "datasets": ["parcels", "clup", "buildings", "hazards"],
+            "datasets": ["parcels", "clup", "buildings", "hazards", "business_permits"],
             "supports_submissions": False,
         })
         self.assertEqual(set(), submission_datasets(capabilities))
@@ -133,11 +133,19 @@ class SubmissionProtocolTest(unittest.TestCase):
 
     def test_all_central_hub_datasets_can_be_capability_gated_for_drafts(self):
         self.assertEqual(
-            {"parcels", "buildings", "clup", "hazards"},
+            {"parcels", "buildings", "clup", "hazards", "business_permits"},
             submission_datasets(self._caps(
-                datasets=("parcels", "buildings", "clup", "hazards")
+                datasets=("parcels", "buildings", "clup", "hazards", "business_permits")
             )),
         )
+
+    def test_business_permits_are_recognized_from_capabilities(self):
+        capabilities = validate_capabilities({
+            "api_version": "1.0",
+            "authentication": "bearer-jwt",
+            "datasets": ["business_permits"],
+        })
+        self.assertEqual(["business_permits"], capabilities["datasets"])
 
     def test_year_is_required_and_range_checked(self):
         with self.assertRaises(ProtocolError):

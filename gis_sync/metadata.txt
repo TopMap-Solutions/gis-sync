@@ -1,14 +1,14 @@
 [general]
 name=Central Hub GIS Sync
-description=Authenticate with Central Hub and load published parcel, CLUP, building, and hazard datasets; draft writes remain capability-gated.
+description=Connect QGIS to Central Hub and work with published LGU spatial data.
 version=0.4.0
 qgisMinimumVersion=3.0
 icon=icon.svg
 author=TopMap Solutions
 email=
-about=QGIS Data Manager for discovering and loading published Central Hub GIS datasets. The current server integration is read-only; future versioned draft submissions remain capability-gated and never write directly to the database.
+about=Load published parcels, land use plans, buildings, hazards, and business permit locations into QGIS. Authorized users can save local changes to Central Hub.
 category=Database
-tags=central hub,gis sync,parcels,clup,buildings,hazards,geopackage
+tags=central hub,gis sync,parcels,clup,buildings,hazards,business permits
 experimental=True
 deprecated=False
 homepage=

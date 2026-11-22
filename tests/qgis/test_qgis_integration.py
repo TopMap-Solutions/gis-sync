@@ -149,7 +149,7 @@ class PluginLifecycleTest(unittest.TestCase):
         tabs = dock.findChild(QTabWidget, "workspaceTabs")
         self.assertEqual(3, tabs.count())
         self.assertEqual(
-            ["Download", "Upload", "Create / Entry"],
+            ["Download", "Save", "Create / Entry"],
             [tabs.tabText(index) for index in range(tabs.count())],
         )
         self.assertTrue(tabs.isHidden())
@@ -157,6 +157,20 @@ class PluginLifecycleTest(unittest.TestCase):
         self.assertFalse(dock.google_button.isEnabled())
         self.assertFalse(dock.load_button.isEnabled())
         self.assertFalse(dock.submit_button.isEnabled())
+        self.assertEqual("Log out", dock.disconnect_button.text())
+        self.assertTrue(dock.status_label.isHidden())
+        self.assertEqual("Save to Central Hub", dock.submit_button.text())
+        self.assertEqual("Refresh", dock.refresh_layers_button.text())
+        self.assertEqual("Changed: 0", dock.changed_count_label.text())
+        self.assertEqual("New: 0", dock.new_count_label.text())
+        self.assertEqual("", dock.styleSheet())
+        dock._show_lgu_name("Municipality of Example")
+        self.assertEqual(
+            "CENTRAL HUB GIS SYNC · Municipality of Example",
+            dock.product_label.text(),
+        )
+        dock._show_lgu_name(None)
+        self.assertEqual("CENTRAL HUB GIS SYNC", dock.product_label.text())
         dock.cleanup()
         dock.deleteLater()
 
@@ -202,7 +216,7 @@ class PluginLifecycleTest(unittest.TestCase):
 
     def test_create_tab_supports_every_central_hub_dataset_and_year(self):
         dock = GisSyncDock(self.iface)
-        for dataset in ("parcels", "buildings", "clup", "hazards"):
+        for dataset in ("parcels", "buildings", "clup", "hazards", "business_permits"):
             dock.create_dataset_combo.setCurrentIndex(
                 dock.create_dataset_combo.findData(dataset)
             )
@@ -211,7 +225,12 @@ class PluginLifecycleTest(unittest.TestCase):
             layer = QgsProject.instance().mapLayer(dock.active_layer_id)
             self.assertEqual(dataset, layer.customProperty("gis-sync/dataset"))
             self.assertEqual(2030, layer.customProperty("gis-sync/year"))
-            self.assertIn("year", [field.name() for field in layer.fields()])
+            field_names = [field.name() for field in layer.fields()]
+            if dataset == "business_permits":
+                self.assertIn("account_number", field_names)
+                self.assertEqual(QgsWkbTypes.PointGeometry, layer.geometryType())
+            else:
+                self.assertIn("year", field_names)
         dock.cleanup()
         dock.deleteLater()
         QgsProject.instance().clear()

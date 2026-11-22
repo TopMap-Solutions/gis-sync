@@ -30,6 +30,37 @@ this file adds the rules for the three layers inside `gis_sync/`.
 - Submissions strip server-managed lineage (`id`, `source_ref`) and require the
   dataset's stable identifier, unique within the batch.
 
+## Native UI and wording
+
+- Build the dock with native widgets and layouts from `qgis.PyQt.QtWidgets`.
+- Prefer standard Qt controls and QGIS theme icons. Let QGIS control colors,
+  fonts, focus states, disabled states, and platform appearance.
+- Do not create web-style QSS themes, colored cards, gradients, custom button
+  palettes, oversized headings, slogans, or decorative footers.
+- Keep spacing compact and group labels directly with their controls.
+- Use `QFormLayout` for short labeled forms and `QVBoxLayout`/`QHBoxLayout` for
+  related actions. Avoid nested containers that hold only one label or control.
+- Keep fields and actions in task order. Put supporting actions immediately
+  before the final action when they prepare or refresh its inputs.
+- Stack action buttons as full-width rows in this narrow dock. Separate buttons
+  with one consistent native gap; never use a two-column action row.
+- Set tab-page layouts to top alignment so spare height stays below the form,
+  not between fields, counts, choices, or buttons.
+- Use 1.4 times the native Qt height for full-width tab action buttons and 1.4
+  times the native vertical spacing before their action group. Keep header
+  actions at native size.
+- Keep `Log out` in the header and use the QGIS message bar for connection,
+  loading, and save results. Do not reserve a permanent status row.
+- Verify the layout at the dock minimum width and with long dataset or revision
+  names. Nothing may be clipped or force horizontal scrolling.
+- Keep visible wording short and plain. Use one clear action per button.
+- Avoid jargon in labels and messages. Protocol names may remain in `core` and
+  developer documentation, but should not appear in the staff-facing UI.
+- Prefer the QGIS message bar for temporary progress and results instead of
+  permanent explanatory text inside the dock.
+- Add visible guidance only when it prevents a real mistake. Keep it to one
+  short sentence.
+
 ## Security rules
 
 - Enforce HTTPS except explicit loopback (`is_allowed_server_url`).

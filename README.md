@@ -2,7 +2,7 @@
 
 Central Hub GIS Sync is a QGIS Data Manager plugin for authenticated, versioned
 LGU spatial data. It connects QGIS to a Central Hub installation and loads
-published parcels, CLUP/zoning, buildings, and hazards without giving desktop
+published parcels, CLUP/zoning, buildings, hazards, and business permits without giving desktop
 clients direct access to PostGIS or Django models.
 
 ## Current implementation
@@ -13,14 +13,14 @@ The plugin provides:
 - `/api/v1/capabilities/` compatibility verification;
 - authorized dataset catalog and current-revision discovery;
 - cursor-paginated GeoJSON loading into in-memory EPSG:4326 QGIS layers;
-- upload-ready digitizing workspaces for parcels, buildings, CLUP/zoning, and
-  hazards, each with dataset-specific columns, a required data year, readable
+- upload-ready digitizing workspaces for parcels, buildings, CLUP/zoning,
+  hazards, and business permits, each with dataset-specific columns, readable
   labels, required/unique constraints, choices, and numeric controls;
-- a login-first portal followed by dedicated **Download**, **Upload**, and
+- a login-first portal followed by dedicated **Download**, **Save**, and
   **Create / Entry** tabs;
 - in-memory access tokens and no plaintext password persistence; and
 - a capability-gated versioned **draft submission** workflow: pick a loaded Central Hub layer,
-  optionally restrict to selected features, add a review note, and submit the
+  optionally restrict to selected features and submit the
   (reprojected, validated) features to `/api/v1/datasets/<id>/submissions/`.
   The submit controls stay disabled until Central Hub advertises
   `submissions: {mode: "versioned-draft", datasets: [...]}` in its capabilities,
@@ -105,7 +105,7 @@ LGU environment.
 4. Test the plugin against the oldest supported QGIS release and the current
    QGIS LTR, then run `make test` before `make package`.
 5. Pilot with synthetic records, verify draft review/rollback, then train LGU
-   staff on Download → Create / Entry → Upload.
+  staff on Download → Create / Entry → Save.
 
 Google sign-in is intentionally unavailable until Central Hub defines and
 advertises a desktop-safe OAuth authorization-code flow with PKCE, a loopback or

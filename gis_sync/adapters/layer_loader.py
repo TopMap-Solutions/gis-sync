@@ -78,7 +78,7 @@ def load_feature_collection(name, collection, dataset=None, default_geometry="No
 
 
 def create_empty_dataset_layer(dataset, name=None, year=None):
-    """Create an editable polygon layer with the upload contract's columns."""
+    """Create an editable layer with the dataset contract's geometry and columns."""
     collection = {"type": "FeatureCollection", "features": [{
         "type": "Feature", "geometry": None,
         "properties": dict((field[0], None) for field in dataset_fields(dataset)),
@@ -87,7 +87,7 @@ def create_empty_dataset_layer(dataset, name=None, year=None):
         name or "Central Hub · {0} · new draft".format(dataset.upper()),
         collection,
         dataset=dataset,
-        default_geometry="Polygon",
+        default_geometry="Point" if dataset == "business_permits" else "Polygon",
     )
     layer.dataProvider().deleteFeatures([feature.id() for feature in layer.getFeatures()])
     layer.updateExtents()
@@ -112,6 +112,11 @@ def _configure_data_entry(layer, schema):
         "hazard_type": ["Flood", "Landslide", "Storm surge", "Earthquake",
                         "Volcanic", "Fire", "Other"],
         "severity": ["Low", "Moderate", "High", "Very high"],
+        "ownership_type": ["sole", "opc", "partnership", "corporation",
+                           "cooperative", "association"],
+        "office_type": ["main", "branch", "admin", "sales", "showroom",
+                        "warehouse", "virtual"],
+        "status": ["active", "closed", "transferred", "retired"],
     }
     for name, label, kind, required in schema:
         index = layer.fields().indexFromName(name)
@@ -120,7 +125,8 @@ def _configure_data_entry(layer, schema):
         layer.setFieldAlias(index, label + (" *" if required else ""))
         if required:
             layer.setFieldConstraint(index, QgsFieldConstraints.ConstraintNotNull)
-        if name in ("parcel_id", "building_id", "zone_id", "hazard_id"):
+        if name in ("parcel_id", "building_id", "zone_id", "hazard_id",
+                    "account_number"):
             layer.setFieldConstraint(index, QgsFieldConstraints.ConstraintUnique)
         if kind == "choice":
             values = dict((value, value) for value in choices.get(name, []))
