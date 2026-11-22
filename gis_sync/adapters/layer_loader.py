@@ -6,12 +6,17 @@ from qgis.PyQt.QtCore import QVariant
 from qgis.core import (
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform,
+    QgsDefaultValue,
     QgsFeature,
     QgsField,
+    QgsFieldConstraints,
+    QgsEditorWidgetSetup,
     QgsJsonUtils,
     QgsProject,
     QgsVectorLayer,
 )
+
+from ..core.protocol import dataset_fields
 
 
 def _field_type(value):
@@ -24,24 +29,39 @@ def _field_type(value):
     return QVariant.String
 
 
-def load_feature_collection(name, collection):
+def load_feature_collection(name, collection, dataset=None, default_geometry="None"):
     features = collection.get("features", [])
-    geometry_name = "None"
+    geometry_name = default_geometry
     for item in features:
-        geometry_name = (item.get("geometry") or {}).get("type") or "None"
-        if geometry_name != "None":
+        detected_geometry = (item.get("geometry") or {}).get("type")
+        if detected_geometry:
+            geometry_name = detected_geometry
             break
     layer = QgsVectorLayer("{0}?crs=EPSG:4326".format(geometry_name), name, "memory")
     provider = layer.dataProvider()
     properties = [item.get("properties") or {} for item in features]
-    keys = sorted(set(key for row in properties for key in row))
+    schema = dataset_fields(dataset)
+    schema_keys = [item[0] for item in schema]
+    discovered = sorted(set(key for row in properties for key in row))
+    keys = schema_keys + [key for key in discovered if key not in schema_keys]
     samples = {}
     for row in properties:
         for key, value in row.items():
             if key not in samples and value is not None:
                 samples[key] = value
-    provider.addAttributes([QgsField(key, _field_type(samples.get(key))) for key in keys])
+    schema_kinds = dict((item[0], item[2]) for item in schema)
+    provider.addAttributes([
+        QgsField(
+            key,
+            QVariant.Double if schema_kinds.get(key) == "decimal"
+            else QVariant.Int if schema_kinds.get(key) == "integer"
+            else _field_type(samples.get(key)),
+        )
+        for key in keys
+    ])
     layer.updateFields()
+    if schema:
+        _configure_data_entry(layer, schema)
     qgs_features = []
     for item, row in zip(features, properties):
         feature = QgsFeature(layer.fields())
@@ -55,6 +75,73 @@ def load_feature_collection(name, collection):
     layer.updateExtents()
     QgsProject.instance().addMapLayer(layer)
     return layer
+
+
+def create_empty_dataset_layer(dataset, name=None, year=None):
+    """Create an editable polygon layer with the upload contract's columns."""
+    collection = {"type": "FeatureCollection", "features": [{
+        "type": "Feature", "geometry": None,
+        "properties": dict((field[0], None) for field in dataset_fields(dataset)),
+    }]}
+    layer = load_feature_collection(
+        name or "Central Hub · {0} · new draft".format(dataset.upper()),
+        collection,
+        dataset=dataset,
+        default_geometry="Polygon",
+    )
+    layer.dataProvider().deleteFeatures([feature.id() for feature in layer.getFeatures()])
+    layer.updateExtents()
+    layer.setCustomProperty("gis-sync/dataset", dataset)
+    layer.setCustomProperty("gis-sync/revision", "current")
+    layer.setCustomProperty("gis-sync/local-draft", True)
+    if year is not None:
+        year_index = layer.fields().indexFromName("year")
+        if year_index >= 0:
+            layer.setDefaultValueDefinition(year_index, QgsDefaultValue(str(int(year))))
+        layer.setCustomProperty("gis-sync/year", int(year))
+    return layer
+
+
+def _configure_data_entry(layer, schema):
+    """Apply readable aliases and practical QGIS attribute-form widgets."""
+    choices = {
+        "land_use": ["Residential", "Commercial", "Agricultural", "Industrial",
+                     "Institutional", "Open space", "Mixed use", "Other"],
+        "classification": ["Residential", "Commercial", "Agricultural",
+                           "Industrial", "Special"],
+        "hazard_type": ["Flood", "Landslide", "Storm surge", "Earthquake",
+                        "Volcanic", "Fire", "Other"],
+        "severity": ["Low", "Moderate", "High", "Very high"],
+    }
+    for name, label, kind, required in schema:
+        index = layer.fields().indexFromName(name)
+        if index < 0:
+            continue
+        layer.setFieldAlias(index, label + (" *" if required else ""))
+        if required:
+            layer.setFieldConstraint(index, QgsFieldConstraints.ConstraintNotNull)
+        if name in ("parcel_id", "building_id", "zone_id", "hazard_id"):
+            layer.setFieldConstraint(index, QgsFieldConstraints.ConstraintUnique)
+        if kind == "choice":
+            values = dict((value, value) for value in choices.get(name, []))
+            layer.setEditorWidgetSetup(index, QgsEditorWidgetSetup("ValueMap", values))
+        elif kind == "multiline":
+            layer.setEditorWidgetSetup(
+                index, QgsEditorWidgetSetup("TextEdit", {"IsMultiline": True})
+            )
+        elif kind == "decimal":
+            layer.setEditorWidgetSetup(
+                index, QgsEditorWidgetSetup(
+                    "Range", {"Min": 0.0, "Max": 999999999999.0,
+                              "Step": 0.01, "Precision": 2}
+                )
+            )
+        elif kind == "integer":
+            layer.setEditorWidgetSetup(
+                index, QgsEditorWidgetSetup(
+                    "Range", {"Min": 1900, "Max": 2200, "Step": 1, "Precision": 0}
+                )
+            )
 
 
 def collect_features(layer, selected_only=False):

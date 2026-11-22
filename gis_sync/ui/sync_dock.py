@@ -2,7 +2,7 @@
 
 import os
 
-from qgis.PyQt.QtCore import QSettings, Qt
+from qgis.PyQt.QtCore import QDate, QSettings, Qt
 from qgis.PyQt.QtGui import QPixmap
 from qgis.PyQt.QtWidgets import (
     QCheckBox,
@@ -16,16 +16,22 @@ from qgis.PyQt.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QSpinBox,
     QSizePolicy,
     QStyle,
+    QTabWidget,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
-from qgis.core import Qgis, QgsMapLayer, QgsProject
+from qgis.core import Qgis, QgsApplication, QgsMapLayer, QgsProject
 
 from ..adapters.api_client import ApiError, CentralHubClient
-from ..adapters.layer_loader import collect_features, load_feature_collection
+from ..adapters.layer_loader import (
+    collect_features,
+    create_empty_dataset_layer,
+    load_feature_collection,
+)
 from ..core.protocol import (
     ProtocolError,
     build_submission,
@@ -125,20 +131,52 @@ class GisSyncDock(QDockWidget):
         self.disconnect_button.hide()
         self.connect_button = QPushButton("Connect")
         self.connect_button.setObjectName("primaryButton")
-        self.connect_button.setIcon(self.style().standardIcon(QStyle.SP_DialogApplyButton))
+        self.connect_button.setIcon(self._icon("/mActionConnect.svg", QStyle.SP_DialogApplyButton))
         self.connect_button.clicked.connect(self.connect_server)
-        connection_row.addWidget(self.disconnect_button)
         connection_row.addWidget(self.connect_button)
         connection_layout.addLayout(connection_row)
-        self.login_section = self._section(
-            "01", "LOG IN", "Central Hub account", connection, True
+        separator = QLabel("OR")
+        separator.setObjectName("separatorText")
+        separator.setAlignment(Qt.AlignCenter)
+        connection_layout.addWidget(separator)
+        self.google_button = QPushButton("Continue with Google")
+        self.google_button.setObjectName("googleButton")
+        self.google_button.setEnabled(False)
+        self.google_button.setToolTip(
+            "Requires a Central Hub OAuth authorization and token-exchange contract."
         )
+        connection_layout.addWidget(self.google_button)
+        sso_note = QLabel(
+            "Google sign-in becomes available when Central Hub advertises its "
+            "approved OAuth flow. Passwords and tokens are never stored."
+        )
+        sso_note.setObjectName("helperText")
+        sso_note.setWordWrap(True)
+        connection_layout.addWidget(sso_note)
+        self.login_section = QFrame()
+        self.login_section.setObjectName("loginCard")
+        login_layout = QVBoxLayout(self.login_section)
+        login_layout.setContentsMargins(0, 0, 0, 0)
+        login_title = QLabel("Sign in to Central Hub")
+        login_title.setObjectName("portalTitle")
+        login_subtitle = QLabel("Use your approved LGU staff account to continue.")
+        login_subtitle.setObjectName("introText")
+        login_subtitle.setWordWrap(True)
+        login_layout.addWidget(login_title)
+        login_layout.addWidget(login_subtitle)
+        login_layout.addWidget(connection)
         layout.addWidget(self.login_section)
 
+        self.session_bar = QFrame()
+        self.session_bar.setObjectName("sessionBar")
+        session_layout = QHBoxLayout(self.session_bar)
+        session_layout.setContentsMargins(10, 8, 10, 8)
         self.status_label = QLabel("Not connected")
         self.status_label.setObjectName("statusCard")
         self.status_label.setWordWrap(True)
-        layout.addWidget(self.status_label)
+        session_layout.addWidget(self.status_label, 1)
+        session_layout.addWidget(self.disconnect_button)
+        layout.addWidget(self.session_bar)
 
         datasets = QWidget()
         dataset_layout = QVBoxLayout(datasets)
@@ -151,7 +189,7 @@ class GisSyncDock(QDockWidget):
         self._add_field(dataset_layout, "PUBLISHED REVISION", self.revision_combo)
         self.load_button = QPushButton("Load dataset into QGIS")
         self.load_button.setObjectName("primaryButton")
-        self.load_button.setIcon(self.style().standardIcon(QStyle.SP_ArrowDown))
+        self.load_button.setIcon(self._icon("/mActionAddOgrLayer.svg", QStyle.SP_ArrowDown))
         self.load_button.clicked.connect(self.load_dataset)
         self.load_button.setEnabled(False)
         dataset_layout.addWidget(self.load_button)
@@ -161,10 +199,63 @@ class GisSyncDock(QDockWidget):
         self.edit_button.clicked.connect(self.start_editing)
         self.edit_button.setEnabled(False)
         dataset_layout.addWidget(self.edit_button)
-        self.dataset_section = self._section(
-            "02", "DATASETS", "Load and edit spatial layers", datasets, True
+        create = QWidget()
+        create_layout = QVBoxLayout(create)
+        create_layout.setContentsMargins(12, 12, 12, 14)
+        create_layout.setSpacing(7)
+        create_heading = QLabel("CREATE OR ENTER DATA")
+        create_heading.setObjectName("fieldLabel")
+        create_layout.addWidget(create_heading)
+        create_help = QLabel(
+            "Create a polygon layer for any Central Hub dataset with upload-ready columns and a guided "
+            "QGIS attribute form."
         )
-        layout.addWidget(self.dataset_section)
+        create_help.setObjectName("helperText")
+        create_help.setWordWrap(True)
+        create_layout.addWidget(create_help)
+        self.create_dataset_combo = QComboBox()
+        for dataset_id, label in (
+            ("parcels", "Parcels"), ("buildings", "Buildings"),
+            ("clup", "CLUP / Zoning"), ("hazards", "Hazards"),
+        ):
+            self.create_dataset_combo.addItem(label, dataset_id)
+        self.create_dataset_combo.currentIndexChanged.connect(self._create_dataset_changed)
+        self._add_field(create_layout, "DATASET TYPE", self.create_dataset_combo)
+        self.year_spin = QSpinBox()
+        self.year_spin.setRange(1900, 2200)
+        self.year_spin.setValue(QDate.currentDate().year())
+        self.year_spin.setToolTip("Year represented by this dataset revision")
+        self._add_field(create_layout, "DATA YEAR", self.year_spin)
+        parcel_row = QHBoxLayout()
+        parcel_row.setSpacing(8)
+        self.new_parcel_button = QPushButton("New parcels layer")
+        self.new_parcel_button.setObjectName("secondaryButton")
+        self.new_parcel_button.setIcon(
+            self._icon("/mActionNewVectorLayer.svg", QStyle.SP_FileIcon)
+        )
+        self.new_parcel_button.clicked.connect(self.create_entry_layer)
+        self.add_parcel_button = QPushButton("Add parcel")
+        self.add_parcel_button.setObjectName("primaryButton")
+        self.add_parcel_button.setIcon(
+            self._icon("/mActionCapturePolygon.svg", QStyle.SP_FileDialogNewFolder)
+        )
+        self.add_parcel_button.clicked.connect(self.add_entry_feature)
+        self.add_parcel_button.setEnabled(False)
+        parcel_row.addWidget(self.new_parcel_button)
+        parcel_row.addWidget(self.add_parcel_button)
+        create_layout.addLayout(parcel_row)
+        create_guide = QLabel(
+            "1. Choose the dataset type and year.\n"
+            "2. Create the layer and trace each polygon.\n"
+            "3. Complete required fields marked with *.\n"
+            "4. Open Upload to validate and create a draft."
+        )
+        create_guide.setObjectName("guideCard")
+        create_guide.setWordWrap(True)
+        create_layout.addWidget(create_guide)
+        create_layout.addStretch(1)
+        self._create_dataset_changed()
+        self.dataset_section = datasets
 
         submit = QWidget()
         submit_layout = QVBoxLayout(submit)
@@ -181,12 +272,16 @@ class GisSyncDock(QDockWidget):
         self._add_field(submit_layout, "REVIEW NOTE", self.note_edit)
         self.refresh_layers_button = QPushButton("Refresh QGIS layers")
         self.refresh_layers_button.setObjectName("secondaryButton")
-        self.refresh_layers_button.setIcon(self.style().standardIcon(QStyle.SP_BrowserReload))
+        self.refresh_layers_button.setIcon(
+            self._icon("/mActionRefresh.svg", QStyle.SP_BrowserReload)
+        )
         self.refresh_layers_button.clicked.connect(self._populate_submit_layers)
         submit_layout.addWidget(self.refresh_layers_button)
         self.submit_button = QPushButton("Create new draft version")
         self.submit_button.setObjectName("primaryButton")
-        self.submit_button.setIcon(self.style().standardIcon(QStyle.SP_DialogApplyButton))
+        self.submit_button.setIcon(
+            self._icon("/mActionSaveEdits.svg", QStyle.SP_DialogApplyButton)
+        )
         self.submit_button.setToolTip(
             "Enabled only when Central Hub advertises the versioned submission workflow "
             "for the selected dataset."
@@ -201,19 +296,29 @@ class GisSyncDock(QDockWidget):
         self.write_note.setObjectName("helperText")
         self.write_note.setWordWrap(True)
         submit_layout.addWidget(self.write_note)
-        self.submit_section = self._section(
-            "03", "SUBMIT EDITS", "Capability-gated drafts", submit, False
+        self.submit_section = submit
+
+        self.workspace_tabs = QTabWidget()
+        self.workspace_tabs.setObjectName("workspaceTabs")
+        self.workspace_tabs.addTab(
+            datasets, self._icon("/mActionAddOgrLayer.svg", QStyle.SP_ArrowDown), "Download"
         )
-        layout.addWidget(self.submit_section)
+        self.workspace_tabs.addTab(
+            submit, self._icon("/mActionSaveEdits.svg", QStyle.SP_DialogApplyButton), "Upload"
+        )
+        self.workspace_tabs.addTab(
+            create, self._icon("/mActionCapturePolygon.svg", QStyle.SP_FileDialogNewFolder),
+            "Create / Entry",
+        )
+        layout.addWidget(self.workspace_tabs)
 
         footer = QLabel("TOPMAP SOLUTIONS  •  SECURE GIS WORKFLOW")
         footer.setObjectName("footerText")
         footer.setAlignment(Qt.AlignCenter)
         layout.addWidget(footer)
         self.authenticated_widgets = (
-            self.status_label,
-            self.dataset_section,
-            self.submit_section,
+            self.session_bar,
+            self.workspace_tabs,
             footer,
         )
         for widget in self.authenticated_widgets:
@@ -223,6 +328,12 @@ class GisSyncDock(QDockWidget):
         root.addWidget(scroll, 1)
         self.setWidget(body)
         self._apply_styles()
+
+    def _icon(self, theme_path, fallback):
+        icon = QgsApplication.getThemeIcon(theme_path)
+        if icon.isNull():
+            return self.style().standardIcon(fallback)
+        return icon
 
     def _add_field(self, layout, label, widget):
         caption = QLabel(label)
@@ -274,6 +385,28 @@ class GisSyncDock(QDockWidget):
             QFrame#sectionCard {
                 background: #ffffff; border: 1px solid #dce3eb; border-radius: 5px;
             }
+            QFrame#loginCard {
+                background: #ffffff; border: 1px solid #dce3eb; border-radius: 8px;
+                padding: 16px;
+            }
+            QLabel#portalTitle { color: #20384f; font-size: 18px; font-weight: 700; }
+            QLabel#separatorText { color: #8a97a5; font-size: 9px; padding: 4px; }
+            QPushButton#googleButton {
+                background: #ffffff; color: #34495e; border: 1px solid #cbd5df;
+            }
+            QFrame#sessionBar { background: #ffffff; border: 1px solid #dce3eb; }
+            QLabel#guideCard {
+                background: #f0f7fc; color: #315570; border-left: 3px solid #2784c4;
+                border-radius: 3px; padding: 10px; line-height: 1.4;
+            }
+            QTabWidget#workspaceTabs::pane {
+                background: #ffffff; border: 1px solid #dce3eb; border-radius: 5px;
+            }
+            QTabBar::tab {
+                background: #e9eef3; color: #536679; padding: 9px 10px;
+                border: 1px solid #d7dfe7; border-bottom: none;
+            }
+            QTabBar::tab:selected { background: #ffffff; color: #176fa9; font-weight: 700; }
             QToolButton#sectionToggle {
                 background: #ffffff; color: #24415d; border: none; border-radius: 5px;
                 padding: 7px 12px; text-align: left; font-size: 11px; font-weight: 700;
@@ -355,7 +488,7 @@ class GisSyncDock(QDockWidget):
                 )
             self.disconnect_button.setEnabled(True)
             self.disconnect_button.show()
-            self.login_section.toggle.setChecked(False)
+            self.login_section.hide()
             for widget in self.authenticated_widgets:
                 widget.show()
             self._message("Connected to Central Hub.")
@@ -381,6 +514,7 @@ class GisSyncDock(QDockWidget):
         self.revision_combo.clear()
         self.load_button.setEnabled(False)
         self.edit_button.setEnabled(False)
+        self.add_parcel_button.setEnabled(False)
         self.disconnect_button.setEnabled(False)
         self.disconnect_button.hide()
         self.submit_button.setEnabled(False)
@@ -392,7 +526,6 @@ class GisSyncDock(QDockWidget):
         for widget in self.authenticated_widgets:
             widget.hide()
         self.login_section.show()
-        self.login_section.toggle.setChecked(True)
 
     def _populate_catalog(self):
         self.dataset_combo.clear()
@@ -435,12 +568,13 @@ class GisSyncDock(QDockWidget):
                     break
             collection = merge_feature_pages(pages)
             name = "Central Hub · {0} · {1}".format(dataset.upper(), revision)
-            layer = load_feature_collection(name, collection)
+            layer = load_feature_collection(name, collection, dataset=dataset)
             layer.setCustomProperty("gis-sync/dataset", dataset)
             layer.setCustomProperty("gis-sync/revision", str(revision))
             self.active_layer_id = layer.id()
             self.edit_button.setText("Start editing loaded layer")
             self.edit_button.setEnabled(True)
+            self.add_parcel_button.setEnabled(dataset == "parcels")
             self._populate_submit_layers()
             self.status_label.setText(
                 "Loaded {0:,} {1} features · revision {2}".format(
@@ -470,6 +604,69 @@ class GisSyncDock(QDockWidget):
             self._message("Editing enabled for {0}.".format(layer.name()))
         else:
             self._message("QGIS could not start editing this layer.", Qgis.Critical)
+
+    def _create_dataset_changed(self, *_args):
+        dataset = self.create_dataset_combo.currentData() or "parcels"
+        label = self.create_dataset_combo.currentText().split(" /", 1)[0]
+        singular = {"parcels": "parcel", "buildings": "building",
+                    "clup": "zone", "hazards": "hazard"}[dataset]
+        self.new_parcel_button.setText("New {0} layer".format(label.lower()))
+        self.add_parcel_button.setText("Add {0}".format(singular))
+        self.add_parcel_button.setEnabled(False)
+
+    def create_entry_layer(self):
+        """Create an editable workspace for the selected Central Hub dataset."""
+        dataset = self.create_dataset_combo.currentData() or "parcels"
+        year = self.year_spin.value()
+        layer = create_empty_dataset_layer(dataset, year=year)
+        self.active_layer_id = layer.id()
+        self._activate_layer(layer)
+        layer.startEditing()
+        self.edit_button.setText("Data-entry layer is ready for editing")
+        self.edit_button.setEnabled(False)
+        self.add_parcel_button.setEnabled(True)
+        self._populate_submit_layers()
+        self.status_label.setText(
+            "{0} {1} workspace ready · draw a polygon, then complete the form.".format(
+                dataset.title(), year
+            )
+        )
+        self._message("Upload-ready {0} layer created.".format(dataset))
+
+    def create_parcel_layer(self):
+        """Backward-compatible parcel entry action used by older projects/tests."""
+        index = self.create_dataset_combo.findData("parcels")
+        self.create_dataset_combo.setCurrentIndex(index)
+        self.create_entry_layer()
+
+    def add_entry_feature(self):
+        layer = QgsProject.instance().mapLayer(self.active_layer_id)
+        if layer is None or not layer.customProperty("gis-sync/dataset"):
+            self._message("Create or select a GIS Sync data-entry layer first.", Qgis.Warning)
+            return
+        dataset = layer.customProperty("gis-sync/dataset")
+        self._activate_layer(layer)
+        if not layer.isEditable() and not layer.startEditing():
+            self._message("QGIS could not start data entry.", Qgis.Critical)
+            return
+        action = getattr(self.iface, "actionAddFeature", None)
+        if action is None:
+            self._message("Use QGIS Add Polygon Feature to draw the feature.")
+            return
+        action().trigger()
+        self.status_label.setText(
+            "Digitizing {0} · click the boundary, right-click to finish, then fill the form.".format(
+                dataset
+            )
+        )
+
+    def add_parcel_feature(self):
+        self.add_entry_feature()
+
+    def _activate_layer(self, layer):
+        setter = getattr(self.iface, "setActiveLayer", None)
+        if setter is not None:
+            setter(layer)
 
     def _central_hub_layers(self):
         layers = []

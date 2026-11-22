@@ -16,6 +16,20 @@ SUBMISSION_MODE = "versioned-draft"
 # lineage (``id``, ``source_ref``, revision bookkeeping) is deliberately
 # excluded so an edited layer can never overwrite provenance.
 WRITABLE_FIELDS = {
+    "parcels": (
+        "parcel_id",
+        "pin",
+        "arp_no",
+        "title_no",
+        "owner_name",
+        "barangay_name",
+        "land_use",
+        "classification",
+        "area_sqm",
+        "assessed_value",
+        "year",
+        "remarks",
+    ),
     "buildings": (
         "building_id",
         "name",
@@ -26,14 +40,78 @@ WRITABLE_FIELDS = {
         "barangay_name",
         "height_m",
         "levels",
+        "year",
+    ),
+    "clup": (
+        "zone_id", "zone_code", "zone_name", "classification",
+        "ordinance_no", "year", "remarks",
+    ),
+    "hazards": (
+        "hazard_id", "hazard_type", "severity", "source_agency",
+        "barangay_name", "year", "remarks",
     ),
 }
 REQUIRED_FIELDS = {
-    "buildings": ("building_id", "owner_name", "barangay_name"),
+    "parcels": ("parcel_id", "owner_name", "barangay_name", "year"),
+    "buildings": ("building_id", "owner_name", "barangay_name", "year"),
+    "clup": ("zone_id", "zone_name", "year"),
+    "hazards": ("hazard_id", "hazard_type", "year"),
 }
 NON_NEGATIVE_FIELDS = {
-    "buildings": ("height_m", "levels"),
+    "parcels": ("area_sqm", "assessed_value", "year"),
+    "buildings": ("height_m", "levels", "year"),
+    "clup": ("year",),
+    "hazards": ("year",),
 }
+
+# Presentation metadata is kept in core so the QGIS adapter and UI use the same
+# submission contract. ``kind`` is deliberately toolkit-neutral.
+FIELD_DEFINITIONS = {
+    "parcels": (
+        ("parcel_id", "Parcel ID", "text", True),
+        ("pin", "Property Index Number (PIN)", "text", False),
+        ("arp_no", "ARP / Tax Declaration No.", "text", False),
+        ("title_no", "Title No.", "text", False),
+        ("owner_name", "Owner / Administrator", "text", True),
+        ("barangay_name", "Barangay", "text", True),
+        ("land_use", "Actual Land Use", "choice", False),
+        ("classification", "Property Classification", "choice", False),
+        ("area_sqm", "Area (m²)", "decimal", False),
+        ("assessed_value", "Assessed Value", "decimal", False),
+        ("year", "Data Year", "integer", True),
+        ("remarks", "Remarks", "multiline", False),
+    ),
+    "buildings": tuple(
+        (name, name.replace("_", " ").title(),
+         "decimal" if name in ("height_m", "levels") else
+         "integer" if name == "year" else "text",
+         name in REQUIRED_FIELDS["buildings"])
+        for name in WRITABLE_FIELDS["buildings"]
+    ),
+    "clup": (
+        ("zone_id", "Zone ID", "text", True),
+        ("zone_code", "Zone Code", "text", False),
+        ("zone_name", "Zone Name", "text", True),
+        ("classification", "Classification", "choice", False),
+        ("ordinance_no", "Ordinance No.", "text", False),
+        ("year", "Plan Year", "integer", True),
+        ("remarks", "Remarks", "multiline", False),
+    ),
+    "hazards": (
+        ("hazard_id", "Hazard ID", "text", True),
+        ("hazard_type", "Hazard Type", "choice", True),
+        ("severity", "Severity", "choice", False),
+        ("source_agency", "Source Agency", "text", False),
+        ("barangay_name", "Barangay", "text", False),
+        ("year", "Data Year", "integer", True),
+        ("remarks", "Remarks", "multiline", False),
+    ),
+}
+
+
+def dataset_fields(dataset):
+    """Return toolkit-neutral editable field definitions for a dataset."""
+    return FIELD_DEFINITIONS.get(dataset, ())
 
 
 class ProtocolError(ValueError):
@@ -202,6 +280,14 @@ def validate_feature(dataset, feature):
                 raise ProtocolError("Field '{0}' must be a number.".format(field))
             if number < 0:
                 raise ProtocolError("Field '{0}' cannot be negative.".format(field))
+    if "year" in props:
+        try:
+            year = int(props["year"])
+        except (TypeError, ValueError):
+            raise ProtocolError("Field 'year' must be a whole number.")
+        if year < 1900 or year > 2200:
+            raise ProtocolError("Field 'year' must be between 1900 and 2200.")
+        props["year"] = year
     return {"type": "Feature", "geometry": geometry, "properties": props}
 
 
@@ -209,7 +295,7 @@ def build_submission(dataset, base_revision, features, note=""):
     """Assemble a validated draft-submission payload.
 
     Enforces the identity rule that matters for a cadastral hub: the stable
-    identifier (``building_id`` for buildings) is required and unique within the
+    identifier (for example ``parcel_id``) is required and unique within the
     batch, so a draft can never collapse two records onto one id.
     """
     if dataset not in WRITABLE_FIELDS:

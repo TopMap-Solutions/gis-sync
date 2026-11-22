@@ -20,8 +20,29 @@ def _building_feature(building_id="BLDG-1", **overrides):
         "barangay_name": "Synthetic Barangay",
         "height_m": 9.0,
         "levels": 2,
+        "year": 2026,
         "source_ref": "lineage-should-be-dropped",
         "id": 42,
+    }
+    properties.update(overrides)
+    return {
+        "type": "Feature",
+        "geometry": {"type": "Polygon", "coordinates": [[[125, 7], [125, 7.1],
+                                                          [125.1, 7.1], [125, 7]]]},
+        "properties": properties,
+    }
+
+
+def _parcel_feature(parcel_id="PARCEL-1", **overrides):
+    properties = {
+        "parcel_id": parcel_id,
+        "pin": "099-01-001-01-001",
+        "owner_name": "Synthetic Owner",
+        "barangay_name": "Synthetic Barangay",
+        "land_use": "Residential",
+        "area_sqm": 450.5,
+        "year": 2026,
+        "source_ref": "must-not-upload",
     }
     properties.update(overrides)
     return {
@@ -104,6 +125,41 @@ class SubmissionProtocolTest(unittest.TestCase):
         self.assertEqual(set(), submission_datasets(self._caps(mode="direct")))
         self.assertEqual(set(), submission_datasets({"api_version": "1.0"}))
         self.assertEqual(set(), submission_datasets(self._caps(datasets=("unknown",))))
+
+    def test_parcels_are_capability_gated_writable_datasets(self):
+        self.assertEqual(
+            {"parcels"}, submission_datasets(self._caps(datasets=("parcels",)))
+        )
+
+    def test_all_central_hub_datasets_can_be_capability_gated_for_drafts(self):
+        self.assertEqual(
+            {"parcels", "buildings", "clup", "hazards"},
+            submission_datasets(self._caps(
+                datasets=("parcels", "buildings", "clup", "hazards")
+            )),
+        )
+
+    def test_year_is_required_and_range_checked(self):
+        with self.assertRaises(ProtocolError):
+            validate_feature("parcels", _parcel_feature(year=None))
+        with self.assertRaises(ProtocolError):
+            validate_feature("parcels", _parcel_feature(year=1800))
+
+    def test_parcel_submission_keeps_ready_columns_and_strips_lineage(self):
+        payload = build_submission("parcels", "parcels:12", [_parcel_feature()])
+        properties = payload["features"]["features"][0]["properties"]
+        self.assertEqual("PARCEL-1", properties["parcel_id"])
+        self.assertEqual(450.5, properties["area_sqm"])
+        self.assertNotIn("source_ref", properties)
+
+    def test_parcel_submission_validates_identity_and_values(self):
+        with self.assertRaises(ProtocolError):
+            build_submission("parcels", "current", [_parcel_feature(area_sqm=-1)])
+        with self.assertRaises(ProtocolError):
+            build_submission(
+                "parcels", "current",
+                [_parcel_feature("DUP"), _parcel_feature("DUP")],
+            )
 
     def test_validate_feature_strips_server_managed_fields(self):
         clean = validate_feature("buildings", _building_feature())
