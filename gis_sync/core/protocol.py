@@ -1,5 +1,8 @@
 """Pure-Python validation for the Central Hub v1 desktop contract."""
 
+import hashlib
+import json
+
 try:
     from urllib.parse import urlparse
 except ImportError:  # pragma: no cover
@@ -53,7 +56,7 @@ WRITABLE_FIELDS = {
     "business_permits": (
         "account_number", "registered_name", "trade_name", "ownership_type",
         "office_type", "status", "year_started", "year_ended",
-        "barangay_name", "address_line",
+        "barangay_name", "address_line", "category", "line_of_business",
     ),
 }
 REQUIRED_FIELDS = {
@@ -126,6 +129,8 @@ FIELD_DEFINITIONS = {
         ("year_ended", "Year Ended", "integer", False),
         ("barangay_name", "Barangay", "text", True),
         ("address_line", "Address", "text", True),
+        ("category", "Category", "text", False),
+        ("line_of_business", "Line of Business", "text", False),
     ),
 }
 
@@ -258,6 +263,85 @@ def submission_datasets(capabilities):
     return set(name for name in datasets if name in WRITABLE_FIELDS)
 
 
+PARCEL_MODE_BARANGAY = "barangay"
+PARCEL_MODE_CITY = "city"
+
+
+# Barangay boundary line color on the Central Hub web maps; the plugin falls
+# back to it so the reference overlay matches even on an older server that does
+# not advertise a color.
+DEFAULT_BOUNDARY_COLOR = "#534AB7"
+
+
+def boundaries_capability(capabilities):
+    """Return ``(available, color)`` for the barangay boundaries overlay.
+
+    A server that does not advertise ``boundaries`` is treated as not offering
+    the overlay; when it does, a missing/invalid color falls back to the Central
+    Hub default violet so the overlay still matches the web maps.
+    """
+    if not isinstance(capabilities, dict):
+        return False, DEFAULT_BOUNDARY_COLOR
+    info = capabilities.get("boundaries")
+    if not isinstance(info, dict) or not info.get("available"):
+        return False, DEFAULT_BOUNDARY_COLOR
+    color = info.get("color")
+    if not isinstance(color, str) or not color.strip():
+        color = DEFAULT_BOUNDARY_COLOR
+    return True, color.strip()
+
+
+def parcel_drawing_mode(capabilities):
+    """How the server wants parcels drawn: 'barangay' (default) or 'city'.
+
+    In 'city' mode one version covers the whole LGU, so QGIS collects only a
+    year/version and sends no barangay; the server keys the version under the
+    city name. Unknown/absent values fall back to the barangay workflow.
+    """
+    if not isinstance(capabilities, dict):
+        return PARCEL_MODE_BARANGAY
+    parcels = capabilities.get("parcels")
+    if not isinstance(parcels, dict):
+        return PARCEL_MODE_BARANGAY
+    mode = parcels.get("drawing_mode")
+    return PARCEL_MODE_CITY if mode == PARCEL_MODE_CITY else PARCEL_MODE_BARANGAY
+
+
+def zoning_plan_types(capabilities):
+    """Return ``[(id, label), ...]`` plan types for Land Use & Zoning.
+
+    FLUP / CLUP / Zoning Ordinance each version as their own layer; the QGIS
+    Download picker offers one at a time. An older server that does not advertise
+    them yields an empty list, so the picker simply stays hidden.
+    """
+    if not isinstance(capabilities, dict):
+        return []
+    zoning = capabilities.get("zoning")
+    if not isinstance(zoning, dict):
+        return []
+    rows = zoning.get("plan_types")
+    if not isinstance(rows, list):
+        return []
+    result = []
+    for row in rows:
+        if isinstance(row, dict) and row.get("id"):
+            result.append((str(row["id"]), str(row.get("label") or row["id"])))
+    return result
+
+
+def parcel_barangays(capabilities):
+    """Barangay names the server offers for parcel drawing (barangay mode)."""
+    if not isinstance(capabilities, dict):
+        return []
+    parcels = capabilities.get("parcels")
+    if not isinstance(parcels, dict):
+        return []
+    names = parcels.get("barangays")
+    if not isinstance(names, list):
+        return []
+    return [str(name) for name in names if name]
+
+
 def _clean_properties(dataset, raw):
     """Keep only writable fields, dropping empty optionals and unknown keys."""
     allowed = WRITABLE_FIELDS[dataset]
@@ -312,17 +396,32 @@ def validate_feature(dataset, feature):
     return {"type": "Feature", "geometry": geometry, "properties": props}
 
 
-def build_submission(dataset, base_revision, features, note=""):
+def build_submission(dataset, base_revision, features, note="", barangay=None,
+                     year=None, city_mode=False):
     """Assemble a validated draft-submission payload.
 
     Enforces the identity rule that matters for a cadastral hub: the stable
     identifier (for example ``parcel_id``) is required and unique within the
-    batch, so a draft can never collapse two records onto one id.
+    batch, so a draft can never collapse two records onto one id. Parcels save
+    per barangay, so a ``barangay`` is required for that dataset.
+
+    ``year`` is the version year chosen on the Create New tab. It is sent as a
+    top-level field so the server records the new version under that exact year
+    (e.g. business permits), instead of defaulting to the latest version's year.
     """
     if dataset not in WRITABLE_FIELDS:
         raise ProtocolError("Dataset '{0}' is not writable.".format(dataset))
     if not isinstance(features, list) or not features:
         raise ProtocolError("There are no features to submit.")
+    if dataset == "parcels" and not city_mode and not (barangay or "").strip():
+        raise ProtocolError("Choose a barangay for this parcel save.")
+    if year is not None:
+        try:
+            year = int(year)
+        except (TypeError, ValueError):
+            raise ProtocolError("Version year must be a whole number.")
+        if year < 1900 or year > 2200:
+            raise ProtocolError("Version year must be between 1900 and 2200.")
     identity_field = REQUIRED_FIELDS[dataset][0]
     validated = []
     seen_ids = set()
@@ -335,12 +434,125 @@ def build_submission(dataset, base_revision, features, note=""):
             )
         seen_ids.add(identity)
         validated.append(clean)
-    return {
+    payload = {
         "mode": SUBMISSION_MODE,
         "base_revision": base_revision or "current",
         "note": (note or "").strip(),
         "features": {"type": "FeatureCollection", "features": validated},
     }
+    if barangay and barangay.strip():
+        payload["barangay"] = barangay.strip()
+    if year is not None:
+        payload["year"] = year
+    return payload
+
+
+def features_fingerprint(features):
+    """Stable content hash of a validated GeoJSON feature list.
+
+    Used to skip a save that would only create an identical next version: the
+    plugin compares the fingerprint of the features about to be submitted with
+    the one stored when the layer was loaded (or last saved). Geometry and
+    writable properties are canonicalized (sorted keys) so key ordering or
+    re-loading never shows a false change; feature order is ignored.
+    """
+    if not isinstance(features, list):
+        return None
+    canonical = sorted(
+        json.dumps(
+            {
+                "geometry": feature.get("geometry"),
+                "properties": feature.get("properties") or {},
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=True,
+        )
+        for feature in features
+    )
+    digest = hashlib.sha256()
+    digest.update(json.dumps(canonical, separators=(",", ":")).encode("utf-8"))
+    return digest.hexdigest()
+
+
+def submission_revision(dataset, result):
+    """The revision string for the version a save just created, or None.
+
+    The server returns the new ``year``/``version``; the plugin rebuilds the
+    canonical ``<dataset>:<year>:<version>`` revision so the loaded layer can be
+    renamed and re-pointed at the version it now represents.
+    """
+    if not isinstance(result, dict):
+        return None
+    year = result.get("year")
+    version = result.get("version")
+    if year is None or version is None:
+        return None
+    return "{0}:{1}:{2}".format(dataset, year, version)
+
+
+# Datasets that save incrementally (only edited/added/deleted features) rather
+# than re-sending the whole layer. Buildings can be millions of footprints, so a
+# whole-layer POST is infeasible; the server copies the base version forward and
+# applies this diff. Keep in step with the server's DIFF_DATASETS.
+DIFF_DATASETS = ("buildings",)
+
+
+def build_diff_submission(dataset, base_revision, added, updated, deleted, note=""):
+    """Assemble an incremental save: added/updated features + deleted ids.
+
+    ``added`` and ``updated`` are GeoJSON features (validated like a snapshot
+    save); ``deleted`` is a list of stable identifiers. Raises ``ProtocolError``
+    when there is nothing to save, so the UI can report "no changes".
+    """
+    if dataset not in WRITABLE_FIELDS:
+        raise ProtocolError("Dataset '{0}' is not writable.".format(dataset))
+    identity_field = REQUIRED_FIELDS[dataset][0]
+    seen = set()
+    clean_added, clean_updated = [], []
+    for group, out in ((added or [], clean_added), (updated or [], clean_updated)):
+        for feature in group:
+            clean = validate_feature(dataset, feature)
+            identity = clean["properties"].get(identity_field)
+            if identity in seen:
+                raise ProtocolError(
+                    "Duplicate {0} '{1}' in this save.".format(identity_field, identity)
+                )
+            seen.add(identity)
+            out.append(clean)
+    clean_deleted, seen_deleted = [], set()
+    for value in deleted or []:
+        text = "" if value is None else str(value).strip()
+        if not text or text in seen or text in seen_deleted:
+            continue
+        seen_deleted.add(text)
+        clean_deleted.append(text)
+    if not (clean_added or clean_updated or clean_deleted):
+        raise ProtocolError("There are no changes to save.")
+    return {
+        "mode": SUBMISSION_MODE,
+        "base_revision": base_revision or "current",
+        "note": (note or "").strip(),
+        "diff": {
+            "added": clean_added, "updated": clean_updated, "deleted": clean_deleted
+        },
+    }
+
+
+def identity_field(dataset):
+    """The stable identifier field for a dataset (e.g. ``building_id``)."""
+    fields = REQUIRED_FIELDS.get(dataset)
+    return fields[0] if fields else None
+
+
+def diff_change_count(payload):
+    """Total added + updated + deleted in a diff submission payload."""
+    diff = payload.get("diff") or {}
+    return (
+        len(diff.get("added", []))
+        + len(diff.get("updated", []))
+        + len(diff.get("deleted", []))
+    )
 
 
 def summarize_submission_result(payload):
@@ -352,5 +564,5 @@ def summarize_submission_result(payload):
     accepted = payload.get("accepted")
     if accepted is None:
         accepted = len((payload.get("features") or {}).get("features", [])) or None
-    message = payload.get("message") or "Draft submitted for review."
+    message = payload.get("message") or "Saved to Central Hub."
     return draft_id, status, accepted, message

@@ -1,12 +1,12 @@
 [general]
 name=Central Hub GIS Sync
-description=Connect QGIS to Central Hub and work with published LGU spatial data.
-version=0.4.0
+description=Load Central Hub spatial data in QGIS and save authorized edits for review.
+version=0.2.0
 qgisMinimumVersion=3.0
 icon=icon.svg
 author=TopMap Solutions
 email=
-about=Load published parcels, land use plans, buildings, hazards, and business permit locations into QGIS. Authorized users can save local changes to Central Hub.
+about=Load published parcels, land use plans, buildings, hazards, and business permit locations into QGIS. When Central Hub permits it, authorized staff can send edits back as drafts for review; the plugin never publishes data.
 category=Database
 tags=central hub,gis sync,parcels,clup,buildings,hazards,business permits
 experimental=True
@@ -14,3 +14,15 @@ deprecated=False
 homepage=
 repository=
 tracker=
+changelog=
+    0.2.0
+    - Land Use & Zoning plan picker on Download: load FLUP, CLUP, or Zoning
+      Ordinance one at a time
+    - Buildings save incrementally (only edited/added/deleted features), so a
+      city-scale layer saves without re-sending every footprint
+    - Load barangay boundaries as a read-only violet reference overlay
+    - Save button now uses the upload (arrow-up) icon
+    - Saving renames the layer to the new published version
+    - Saving with no changes no longer uploads an identical version
+    - Cycling progress indicator while loading or saving
+    - Remove the Changed / New counters from the Save tab

@@ -3,20 +3,28 @@
 import json
 
 from qgis.PyQt.QtCore import QVariant
+from qgis.PyQt.QtGui import QColor
 from qgis.core import (
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform,
     QgsDefaultValue,
     QgsFeature,
+    QgsFeatureRequest,
     QgsField,
     QgsFieldConstraints,
     QgsEditorWidgetSetup,
+    QgsFillSymbol,
     QgsJsonUtils,
+    QgsLineSymbol,
+    QgsPalLayerSettings,
     QgsProject,
+    QgsTextBufferSettings,
+    QgsTextFormat,
     QgsVectorLayer,
+    QgsVectorLayerSimpleLabeling,
 )
 
-from ..core.protocol import dataset_fields
+from ..core.protocol import DEFAULT_BOUNDARY_COLOR, dataset_fields
 
 
 def _field_type(value):
@@ -77,7 +85,63 @@ def load_feature_collection(name, collection, dataset=None, default_geometry="No
     return layer
 
 
-def create_empty_dataset_layer(dataset, name=None, year=None):
+def load_boundary_overlay(collection, color=DEFAULT_BOUNDARY_COLOR,
+                          name="Central Hub · Barangay Boundaries"):
+    """Load barangay boundaries as a read-only violet reference overlay.
+
+    Matches the Central Hub web maps: a transparent fill with a violet outline
+    (or just a violet line for line geometries) and ``barangay_name`` labels.
+    The layer is marked read-only so it is never edited or saved back.
+    """
+    layer = load_feature_collection(name, collection, default_geometry="Polygon")
+    _style_boundary(layer, color)
+    _label_boundary(layer)
+    layer.setReadOnly(True)
+    layer.setCustomProperty("gis-sync/boundary", True)
+    layer.triggerRepaint()
+    return layer
+
+
+def _style_boundary(layer, color):
+    stroke = QColor(color)
+    if not stroke.isValid():
+        stroke = QColor(DEFAULT_BOUNDARY_COLOR)
+    renderer = layer.renderer()
+    if renderer is None:
+        return
+    if layer.geometryType() == 1:  # line
+        symbol = QgsLineSymbol.createSimple(
+            {"line_color": stroke.name(), "line_width": "0.6"}
+        )
+    else:
+        symbol = QgsFillSymbol.createSimple({
+            "color": "0,0,0,0",  # transparent fill, outline only
+            "outline_color": stroke.name(),
+            "outline_width": "0.6",
+        })
+    renderer.setSymbol(symbol)
+
+
+def _label_boundary(layer):
+    if layer.fields().indexOf("barangay_name") < 0:
+        return
+    settings = QgsPalLayerSettings()
+    settings.fieldName = "barangay_name"
+    settings.enabled = True
+    text = QgsTextFormat()
+    text.setColor(QColor("#333333"))
+    text.setSize(9)
+    buffer = QgsTextBufferSettings()
+    buffer.setEnabled(True)
+    buffer.setSize(1)
+    buffer.setColor(QColor("#ffffff"))
+    text.setBuffer(buffer)
+    settings.setFormat(text)
+    layer.setLabeling(QgsVectorLayerSimpleLabeling(settings))
+    layer.setLabelsEnabled(True)
+
+
+def create_empty_dataset_layer(dataset, name=None, year=None, barangay=None):
     """Create an editable layer with the dataset contract's geometry and columns."""
     collection = {"type": "FeatureCollection", "features": [{
         "type": "Feature", "geometry": None,
@@ -99,6 +163,15 @@ def create_empty_dataset_layer(dataset, name=None, year=None):
         if year_index >= 0:
             layer.setDefaultValueDefinition(year_index, QgsDefaultValue(str(int(year))))
         layer.setCustomProperty("gis-sync/year", int(year))
+    if barangay:
+        # Default every drawn feature to the chosen barangay so the whole layer
+        # is one barangay version, and remember it for the save.
+        barangay_index = layer.fields().indexFromName("barangay_name")
+        if barangay_index >= 0:
+            layer.setDefaultValueDefinition(
+                barangay_index, QgsDefaultValue("'{0}'".format(barangay.replace("'", "''")))
+            )
+        layer.setCustomProperty("gis-sync/barangay", barangay)
     return layer
 
 
@@ -165,23 +238,97 @@ def collect_features(layer, selected_only=False):
         )
     field_names = [field.name() for field in layer.fields()]
     iterator = layer.getSelectedFeatures() if selected_only else layer.getFeatures()
-    features = []
-    for feature in iterator:
-        geometry = feature.geometry()
-        if geometry is None or geometry.isEmpty():
-            geojson_geometry = None
-        else:
-            if transform is not None:
-                geometry = QgsGeometryTransformer(geometry, transform).result()
-            geojson_geometry = json.loads(geometry.asJson())
-        properties = {}
-        for name in field_names:
-            value = feature[name]
-            properties[name] = None if _is_null(value) else value
-        features.append(
-            {"type": "Feature", "geometry": geojson_geometry, "properties": properties}
-        )
-    return features
+    return [_feature_geojson(feature, field_names, transform) for feature in iterator]
+
+
+def _layer_transform(layer):
+    wgs84 = QgsCoordinateReferenceSystem("EPSG:4326")
+    if layer.crs().isValid() and layer.crs() != wgs84:
+        return QgsCoordinateTransform(layer.crs(), wgs84, QgsProject.instance())
+    return None
+
+
+def _feature_geojson(feature, field_names, transform):
+    geometry = feature.geometry()
+    if geometry is None or geometry.isEmpty():
+        geojson_geometry = None
+    else:
+        if transform is not None:
+            geometry = QgsGeometryTransformer(geometry, transform).result()
+        geojson_geometry = json.loads(geometry.asJson())
+    properties = {}
+    for name in field_names:
+        value = feature[name]
+        properties[name] = None if _is_null(value) else value
+    return {"type": "Feature", "geometry": geojson_geometry, "properties": properties}
+
+
+def baseline_identity_map(layer, identity_field):
+    """Map QGIS feature id -> stable identity for the layer's current features.
+
+    Captured before editing so a later diff can name deleted features (whose
+    attributes are gone from the edit buffer by save time). Reads only the
+    identity column, no geometry, so it stays cheap on very large layers.
+    """
+    index = layer.fields().indexOf(identity_field)
+    if index < 0:
+        return {}
+    request = (
+        QgsFeatureRequest()
+        .setSubsetOfAttributes([index])
+        .setFlags(QgsFeatureRequest.NoGeometry)
+    )
+    return {
+        feature.id(): feature[identity_field]
+        for feature in layer.getFeatures(request)
+    }
+
+
+def collect_layer_diff(layer, identity_field, baseline_ids):
+    """Return ``(added, updated, deleted)`` from a layer's QGIS edit buffer.
+
+    ``added``/``updated`` are GeoJSON features; ``deleted`` is a list of stable
+    identities, resolved for removed features through ``baseline_ids``. Only what
+    the user actually touched is returned, so the payload stays small regardless
+    of the layer's size.
+    """
+    buffer = layer.editBuffer()
+    if buffer is None:
+        return [], [], []
+    transform = _layer_transform(layer)
+    field_names = [field.name() for field in layer.fields()]
+    added_map = buffer.addedFeatures()
+    changed_fids = set(buffer.changedAttributeValues().keys())
+    changed_fids.update(buffer.changedGeometries().keys())
+    changed_fids.difference_update(added_map.keys())
+    added = [
+        _feature_geojson(feature, field_names, transform)
+        for feature in added_map.values()
+    ]
+    updated = []
+    for fid in changed_fids:
+        feature = layer.getFeature(fid)
+        if feature.isValid():
+            updated.append(_feature_geojson(feature, field_names, transform))
+    id_index = layer.fields().indexOf(identity_field)
+    deleted, seen = [], set()
+
+    def _record_deleted(identity):
+        if identity in (None, ""):
+            return
+        text = str(identity)
+        if text not in seen:
+            seen.add(text)
+            deleted.append(text)
+
+    for fid in buffer.deletedFeatureIds():
+        _record_deleted(baseline_ids.get(fid))
+    # An existing feature whose identity field itself was edited: its old id is
+    # gone and must be dropped (the new id arrives via `updated`).
+    for fid, attrs in buffer.changedAttributeValues().items():
+        if fid not in added_map and id_index in attrs:
+            _record_deleted(baseline_ids.get(fid))
+    return added, updated, deleted
 
 
 def _is_null(value):

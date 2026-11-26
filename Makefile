@@ -1,5 +1,7 @@
 PLUGIN=gis_sync
-VERSION=0.4.0
+# Single source of truth: read the version straight from metadata.txt so the ZIP
+# name can never drift from the plugin's declared version again.
+VERSION=$(shell sed -n 's/^version=//p' $(PLUGIN)/metadata.txt)
 DIST=dist/$(PLUGIN)-$(VERSION).zip
 
 .PHONY: test test-core test-qgis package clean

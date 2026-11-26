@@ -1,70 +1,86 @@
 # Central Hub GIS Sync
 
-Central Hub GIS Sync is a QGIS Data Manager plugin for authenticated, versioned
-LGU spatial data. It connects QGIS to a Central Hub installation and loads
-published parcels, CLUP/zoning, buildings, hazards, and business permits without giving desktop
-clients direct access to PostGIS or Django models.
+Central Hub GIS Sync is a QGIS plugin for LGU mapping work. Staff can download
+published data from Central Hub, edit it in QGIS, create new layers, and send
+changes back for review.
 
-## Current implementation
+The plugin supports parcels, buildings, CLUP and zoning, hazards, and business
+permit locations. QGIS never connects directly to the Central Hub database.
+Central Hub checks who may view or save each dataset.
 
-The plugin provides:
+## What staff can do
 
-- Central Hub login through the versioned `/api/v1/auth/login/` JWT endpoint;
-- `/api/v1/capabilities/` compatibility verification;
-- authorized dataset catalog and current-revision discovery;
-- cursor-paginated GeoJSON loading into in-memory EPSG:4326 QGIS layers;
-- upload-ready digitizing workspaces for parcels, buildings, CLUP/zoning,
-  hazards, and business permits, each with dataset-specific columns, readable
-  labels, required/unique constraints, choices, and numeric controls;
-- a login-first portal followed by dedicated **Download**, **Save**, and
-  **Create / Entry** tabs;
-- in-memory access tokens and no plaintext password persistence; and
-- a capability-gated versioned **draft submission** workflow: pick a loaded Central Hub layer,
-  optionally restrict to selected features and submit the
-  (reprojected, validated) features to `/api/v1/datasets/<id>/submissions/`.
-  The submit controls stay disabled until Central Hub advertises
-  `submissions: {mode: "versioned-draft", datasets: [...]}` in its capabilities,
-  and every submission is confirmed in a dialog before it leaves QGIS.
+After signing in, the dock has three tabs:
 
-### Write contract
+- **Download** — choose a dataset and published version, then load it into QGIS.
+- **Save** — choose an edited Central Hub layer and send its changes for review.
+- **Create New** — prepare an empty layer for new records, then draw features
+  with the normal QGIS editing tools.
 
-Submissions validate in pure Python before any network call: geometry is
-required, the dataset's stable identifier (e.g. `building_id`) is required and
-must be unique within the batch, numeric fields must be non-negative, and
-server-managed lineage fields (`id`, `source_ref`) are stripped so an edited
-layer can never overwrite provenance. The plugin posts a draft against a known
-base revision and never publishes — publication remains a server/operator
-decision.
+Saving does not publish data immediately. For authorized accounts, Central Hub
+stores the changes as a new draft for server-side review and publication.
 
-Parcel drafts use `parcel_id` as the stable identifier and include ready
-columns for PIN, ARP/tax declaration number, title number, owner/administrator,
-barangay, land use, property classification, area, assessed value, and remarks.
-In the dock, use **New parcel layer**, then **Add parcel** to digitize a polygon
-and complete the QGIS data-entry form before creating a versioned draft. The
-same Create / Entry tab also prepares buildings, CLUP/zoning, and hazards with
-their own stable identifiers and data-year field.
+Some Central Hub installations allow downloads only. In that case, **Save**
+stays unavailable. The server decides which datasets each account may view or
+change.
 
-Central Hub currently implements the JWT-authenticated read surface at
-`/api/v1/`: login, capabilities, dataset catalog, and paginated GeoJSON feature
-reads. Its capabilities response currently advertises `supports_submissions:
-false`, so this plugin loads published datasets but keeps all submission controls
-disabled. If Central Hub later advertises the `versioned-draft` contract, the
-same controls become available without bypassing server-side review. The plugin
-does not fall back to session cookies or treat browser-only GIS routes as JWT
-APIs.
+## Install
 
-## Safety model
+1. Build the ZIP with `make package`, or obtain the ZIP from your administrator.
+2. In QGIS, open **Plugins > Manage and Install Plugins > Install from ZIP**.
+3. Choose `dist/gis_sync-0.4.0.zip` and enable **Central Hub GIS Sync**.
+4. Open **Plugins > GIS Sync**.
+5. Enter the approved Central Hub HTTPS address and your staff credentials.
 
-- Use the approved LAN HTTPS origin. Plain HTTP is allowed only for loopback
-  development (`127.0.0.1`, `localhost`, or `::1`).
-- Passwords and JWTs are kept in memory and are never stored in the QGIS project.
-- Only the non-secret server URL is saved in QGIS settings.
-- Dataset writes must use capability-advertised draft submissions with a base
-  revision and server validation; publication remains an operator decision.
-- Local edits are never reported as saved to Central Hub before the server
-  returns a committed revision.
+Restart QGIS after replacing an installed development build so QGIS loads the
+new plugin files.
+
+## Basic workflow
+
+### Download and edit existing data
+
+1. Sign in.
+2. Open **Download**.
+3. Choose the dataset and version.
+4. Select **Load**.
+5. Select **Start editing** and make changes with QGIS.
+6. Open **Save**, choose the layer, and select **Save**.
+7. Review the confirmation before sending the changes.
+
+### Create new data
+
+1. Open **Create New**.
+2. Choose the dataset type and year.
+3. Create the empty layer.
+4. Add features and complete the QGIS form.
+5. Open **Save** and send the layer to Central Hub for review.
+
+The forms include the fields needed by each dataset. For example, parcel data
+can include the parcel ID, PIN, tax declaration number, title number, owner or
+administrator, barangay, land use, property class, area, assessed value, and
+remarks.
+
+## Safety and privacy
+
+- Use an approved HTTPS Central Hub address. Plain HTTP works only for local
+  development on `localhost`, `127.0.0.1`, or `::1`.
+- Passwords and sign-in tokens stay in memory. They are not saved in the QGIS
+  project or QGIS settings.
+- Only the non-secret server address is remembered.
+- The plugin checks data before sending it and asks for confirmation first.
+- Central Hub controls review and publication. The plugin cannot publish data.
+- Use synthetic records in this repository. Keep real LGU, owner, parcel,
+  permit, credential, and token data in the controlled LGU environment.
 
 ## Build and test
+
+Requirements:
+
+- QGIS 3.0 or newer, preferably the current QGIS LTR;
+- Python and PyQGIS supplied by QGIS; and
+- Qt through `qgis.PyQt`.
+
+Run:
 
 ```bash
 make test-core
@@ -72,44 +88,34 @@ make test-qgis
 make package
 ```
 
-`make package` runs the full test gate and creates `dist/gis_sync-0.4.0.zip`
-with `gis_sync/` as its top-level plugin directory.
+`make package` runs all tests before creating `dist/gis_sync-0.4.0.zip`. The ZIP
+contains `gis_sync/` as its top-level plugin folder.
 
-## Install
-
-In QGIS, open **Plugins > Manage and Install Plugins > Install from ZIP**, choose
-the generated ZIP, enable **Central Hub GIS Sync**, then open **Plugins > GIS
-Sync**. Enter the approved Central Hub HTTPS URL and staff credentials.
-
-For development, copy or symlink `gis_sync/` into the active QGIS profile's
+For local development, copy or link `gis_sync/` into the active QGIS profile's
 `python/plugins/` directory.
 
-## Compatibility
+## Central Hub connection
 
-The plugin imports Qt only through `qgis.PyQt` and targets QGIS 3.0+ while giving
-priority to the current QGIS LTR. The HTTP adapter uses
-`QgsNetworkAccessManager` so QGIS proxy and TLS configuration is respected.
+The plugin uses Central Hub API v1 over HTTPS. Network requests go through
+QGIS, so the plugin follows the proxy, certificate, and TLS settings already
+configured in QGIS.
 
-Only synthetic records belong in this repository. Real parcel, owner, building,
-planning, hazard, credential, and token data must remain inside the controlled
-LGU environment.
+The API provides sign-in, the available dataset list, published features, and—
+for authorized accounts—saving changes as drafts. See
+[User interface](docs/ui.md), [Architecture](docs/architecture.md), and
+[Implementation status](docs/implementation-plan.md) for details.
 
-## Production readiness checklist
+## Release check
 
-1. Serve Central Hub only from an approved HTTPS origin with a valid certificate.
-2. Configure API v1 JWT login, short-lived access tokens, role claims, rate
-   limiting, audit logs, and capability-advertised dataset permissions.
-3. Advertise parcel uploads only as
-   `submissions: {mode: "versioned-draft", datasets: ["parcels"]}` and validate
-   the same parcel columns server-side. Keep publication operator-controlled.
-4. Test the plugin against the oldest supported QGIS release and the current
-   QGIS LTR, then run `make test` before `make package`.
-5. Pilot with synthetic records, verify draft review/rollback, then train LGU
-  staff on Download → Create / Entry → Save.
+Before sharing a build:
 
-Google sign-in is intentionally unavailable until Central Hub defines and
-advertises a desktop-safe OAuth authorization-code flow with PKCE, a loopback or
-custom-URI callback, and a server-side code-to-JWT exchange. The plugin must not
-accept browser cookies, persist Google tokens, or guess an OAuth endpoint. Once
-that server contract exists, the disabled **Continue with Google** control can
-be connected without weakening the existing bearer-JWT boundary.
+1. Run `make test`.
+2. Test sign-in and downloading against an isolated Central Hub installation.
+3. Test on the current QGIS LTR and the oldest practical supported QGIS version.
+4. Run `make package`.
+5. Install the generated ZIP and repeat the sign-in, download, edit, and save
+   checks with synthetic data.
+
+Google sign-in is not available because Central Hub has not yet defined a safe
+desktop sign-in flow. Username and password sign-in remains the supported
+method.

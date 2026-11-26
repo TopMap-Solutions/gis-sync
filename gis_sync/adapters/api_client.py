@@ -93,11 +93,36 @@ class CentralHubClient(object):
     def datasets(self):
         return self._request("GET", "/api/v1/datasets/")
 
-    def features(self, dataset, revision="current", cursor=None, limit=5000):
+    def versions(self, dataset, barangay=None, plan_type=None):
+        query = {}
+        if barangay:
+            query["barangay"] = barangay
+        if plan_type:
+            query["plan_type"] = plan_type
+        return self._request(
+            "GET", "/api/v1/datasets/{0}/versions/".format(dataset),
+            query=query or None,
+        )
+
+    def features(self, dataset, revision="current", cursor=None, limit=5000,
+                 barangay=None, plan_type=None):
+        query = {"revision": revision, "cursor": cursor, "limit": limit, "crs": "EPSG:4326"}
+        if barangay:
+            query["barangay"] = barangay
+        if plan_type:
+            query["plan_type"] = plan_type
         return self._request(
             "GET", "/api/v1/datasets/{0}/features/".format(dataset),
-            query={"revision": revision, "cursor": cursor, "limit": limit, "crs": "EPSG:4326"},
+            query=query,
         )
+
+    def boundaries(self):
+        """Fetch the selected LGU's barangay boundaries as GeoJSON.
+
+        A read-only reference overlay; the server scopes it to the deployment
+        and the plugin never writes it back.
+        """
+        return self._request("GET", "/api/v1/boundaries/features/")
 
     def submit_draft(self, dataset, payload):
         """Stage a validated draft submission for a dataset.

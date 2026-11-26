@@ -5,17 +5,17 @@ import os
 from qgis.PyQt.QtCore import QDate, QSettings, Qt
 from qgis.PyQt.QtGui import QPixmap
 from qgis.PyQt.QtWidgets import (
+    QApplication,
     QComboBox,
     QDockWidget,
-    QFormLayout,
     QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMessageBox,
+    QProgressBar,
     QPushButton,
-    QRadioButton,
     QScrollArea,
     QSpinBox,
     QSizePolicy,
@@ -29,20 +29,36 @@ from qgis.core import Qgis, QgsApplication, QgsMapLayer, QgsProject
 
 from ..adapters.api_client import ApiError, CentralHubClient
 from ..adapters.layer_loader import (
+    baseline_identity_map,
     collect_features,
+    collect_layer_diff,
     create_empty_dataset_layer,
+    load_boundary_overlay,
     load_feature_collection,
 )
 from ..core.protocol import (
+    DEFAULT_BOUNDARY_COLOR,
+    DIFF_DATASETS,
     ProtocolError,
+    boundaries_capability,
+    build_diff_submission,
     build_submission,
+    diff_change_count,
     feature_page,
+    identity_field,
+    features_fingerprint,
     is_allowed_server_url,
     merge_feature_pages,
     normalize_catalog,
     submission_datasets,
+    submission_revision,
     summarize_submission_result,
+    PARCEL_MODE_BARANGAY,
+    PARCEL_MODE_CITY,
+    parcel_barangays,
+    parcel_drawing_mode,
     validate_capabilities,
+    zoning_plan_types,
 )
 
 
@@ -53,9 +69,19 @@ class GisSyncDock(QDockWidget):
         self.iface = iface
         self.client = None
         self.catalog = []
+        self._versions = []
+        self._download_has_data = True
         self.capabilities = None
         self.writable_datasets = set()
+        self.parcel_drawing_mode = PARCEL_MODE_BARANGAY
+        self.parcel_barangays = []
+        self.zoning_plan_types = []
         self.active_layer_id = None
+        # Per-layer {feature id: stable identity} captured at edit start, so an
+        # incremental (diff) save can name features deleted during the edit.
+        self._baseline_ids = {}
+        self.boundaries_available = False
+        self.boundaries_color = DEFAULT_BOUNDARY_COLOR
         self._build_ui()
 
     def _build_ui(self):
@@ -89,6 +115,21 @@ class GisSyncDock(QDockWidget):
         brand.addWidget(title)
         brand.addWidget(self.product_label)
         header_layout.addLayout(brand, 1)
+        # Compact header refresh: reload datasets, versions, and layers from the
+        # server without a bulky button stacked in each tab.
+        self.header_refresh_button = QToolButton()
+        self.header_refresh_button.setObjectName("headerRefresh")
+        self.header_refresh_button.setAutoRaise(True)
+        self.header_refresh_button.setIcon(
+            self._icon("/mActionRefresh.svg", QStyle.SP_BrowserReload)
+        )
+        self.header_refresh_button.setToolTip("Refresh datasets and versions from Central Hub.")
+        self.header_refresh_button.clicked.connect(self.refresh_current)
+        self.header_refresh_button.setEnabled(False)
+        self.header_refresh_button.hide()
+        header_layout.addWidget(
+            self.header_refresh_button, 0, Qt.AlignRight | Qt.AlignVCenter
+        )
         self.disconnect_button = QPushButton("Log out")
         self.disconnect_button.setIcon(
             self.style().standardIcon(QStyle.SP_DialogCloseButton)
@@ -99,6 +140,17 @@ class GisSyncDock(QDockWidget):
         self.disconnect_button.hide()
         header_layout.addWidget(self.disconnect_button, 0, Qt.AlignRight | Qt.AlignVCenter)
         root.addWidget(header)
+
+        # Indeterminate "busy" bar shown while a download or upload is in flight.
+        # The network call runs a nested Qt event loop, so this keeps cycling to
+        # signal that the plugin is working and the user must wait.
+        self.busy_bar = QProgressBar()
+        self.busy_bar.setObjectName("busyBar")
+        self.busy_bar.setRange(0, 0)  # 0..0 = indeterminate / cycling
+        self.busy_bar.setTextVisible(False)
+        self.busy_bar.setFixedHeight(4)
+        self.busy_bar.hide()
+        root.addWidget(self.busy_bar)
 
         scroll = QScrollArea()
         scroll.setObjectName("workflowScroll")
@@ -122,13 +174,14 @@ class GisSyncDock(QDockWidget):
         self.password_edit = QLineEdit()
         self.password_edit.setPlaceholderText("Password")
         self.password_edit.setEchoMode(QLineEdit.Password)
-        self._add_field(connection_layout, "SERVER URL", self.server_edit)
-        self._add_field(connection_layout, "USERNAME", self.username_edit)
-        self._add_field(connection_layout, "PASSWORD", self.password_edit)
+        self._add_field(connection_layout, "Server", self.server_edit)
+        self._add_field(connection_layout, "Username", self.username_edit)
+        self._add_field(connection_layout, "Password", self.password_edit)
         self.connect_button = QPushButton("Connect")
         self.connect_button.setObjectName("primaryButton")
         self.connect_button.setIcon(self._icon("/mActionConnect.svg", QStyle.SP_DialogApplyButton))
         self.connect_button.clicked.connect(self.connect_server)
+        connection_layout.addSpacing(self._action_gap())
         connection_layout.addWidget(self.connect_button)
         self.google_button = QPushButton("Continue with Google")
         self.google_button.setObjectName("googleButton")
@@ -140,53 +193,69 @@ class GisSyncDock(QDockWidget):
         layout.addWidget(self.login_section)
         layout.setAlignment(Qt.AlignTop)
 
-        self.status_label = QLabel("Not connected")
-        self.status_label.setObjectName("statusCard")
-        self.status_label.setWordWrap(True)
-        self.status_label.hide()
-
         datasets = QWidget()
-        dataset_layout = QFormLayout(datasets)
+        dataset_layout = QVBoxLayout(datasets)
         dataset_layout.setContentsMargins(8, 8, 8, 8)
-        dataset_layout.setFormAlignment(Qt.AlignTop)
-        dataset_layout.setLabelAlignment(Qt.AlignLeft)
-        dataset_layout.setRowWrapPolicy(QFormLayout.WrapAllRows)
-        dataset_layout.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
-        dataset_layout.setHorizontalSpacing(6)
-        dataset_layout.setVerticalSpacing(4)
+        dataset_layout.setSpacing(5)
         self.dataset_combo = QComboBox()
         self.dataset_combo.currentIndexChanged.connect(self._dataset_changed)
+        self.download_barangay_combo = QComboBox()
+        self.download_barangay_combo.currentIndexChanged.connect(
+            self._download_barangay_changed
+        )
+        # Land Use & Zoning plan picker (FLUP / CLUP / Zoning Ordinance).
+        self.download_plan_combo = QComboBox()
+        self.download_plan_combo.currentIndexChanged.connect(
+            self._download_plan_changed
+        )
+        self.year_combo = QComboBox()
+        self.year_combo.currentIndexChanged.connect(self._year_changed)
         self.revision_combo = QComboBox()
-        dataset_label = QLabel("DATASET")
-        dataset_label.setBuddy(self.dataset_combo)
-        dataset_layout.addRow(dataset_label, self.dataset_combo)
-        revision_label = QLabel("PUBLISHED REVISION")
-        revision_label.setBuddy(self.revision_combo)
-        dataset_layout.addRow(revision_label, self.revision_combo)
-        self.load_button = QPushButton("Load dataset into QGIS")
+        self._add_field(dataset_layout, "Dataset", self.dataset_combo)
+        self.download_barangay_field = self._add_field(
+            dataset_layout, "Barangay", self.download_barangay_combo
+        )
+        self.download_barangay_field.hide()
+        self.download_plan_field = self._add_field(
+            dataset_layout, "Plan", self.download_plan_combo
+        )
+        self.download_plan_field.hide()
+        self._add_field(dataset_layout, "Year", self.year_combo)
+        self._add_field(dataset_layout, "Version", self.revision_combo)
+        self.load_button = QPushButton("Load")
         self.load_button.setObjectName("primaryButton")
-        self.load_button.setIcon(self._icon("/mActionAddOgrLayer.svg", QStyle.SP_ArrowDown))
+        self.load_button.setIcon(self._icon("/mActionArrowDown.svg", QStyle.SP_ArrowDown))
         self.load_button.clicked.connect(self.load_dataset)
         self.load_button.setEnabled(False)
         self._size_action_button(self.load_button)
-        self.edit_button = QPushButton("Start editing loaded layer")
+        self.edit_button = QPushButton("Start editing")
         self.edit_button.setObjectName("secondaryButton")
         self.edit_button.setIcon(self.style().standardIcon(QStyle.SP_FileDialogDetailedView))
         self.edit_button.clicked.connect(self.start_editing)
         self.edit_button.setEnabled(False)
         self._size_action_button(self.edit_button)
-        dataset_actions = QWidget()
-        dataset_actions_layout = QVBoxLayout(dataset_actions)
-        dataset_actions_layout.setContentsMargins(0, self._action_gap(), 0, 0)
+        self.boundaries_button = QPushButton("Load boundaries")
+        self.boundaries_button.setObjectName("secondaryButton")
+        self.boundaries_button.setIcon(
+            self._icon("/mActionAddPolygonLayer.svg", QStyle.SP_FileDialogDetailedView)
+        )
+        self.boundaries_button.setToolTip(
+            "Load the LGU's barangay boundaries as a read-only reference overlay."
+        )
+        self.boundaries_button.clicked.connect(self.load_boundaries)
+        self.boundaries_button.setEnabled(False)
+        self._size_action_button(self.boundaries_button)
+        dataset_actions_layout = QVBoxLayout()
         dataset_actions_layout.setSpacing(6)
         dataset_actions_layout.addWidget(self.load_button)
         dataset_actions_layout.addWidget(self.edit_button)
-        dataset_layout.addRow(dataset_actions)
+        dataset_layout.addSpacing(self._action_gap())
+        dataset_layout.addStretch(1)
+        dataset_layout.addLayout(dataset_actions_layout)
         create = QWidget()
         create_layout = QVBoxLayout(create)
         create_layout.setContentsMargins(8, 8, 8, 8)
         create_layout.setSpacing(5)
-        create_layout.setAlignment(Qt.AlignTop)
         self.create_dataset_combo = QComboBox()
         for dataset_id, label in (
             ("parcels", "Parcels"), ("buildings", "Buildings"),
@@ -195,12 +264,21 @@ class GisSyncDock(QDockWidget):
         ):
             self.create_dataset_combo.addItem(label, dataset_id)
         self.create_dataset_combo.currentIndexChanged.connect(self._create_dataset_changed)
-        self._add_field(create_layout, "DATASET TYPE", self.create_dataset_combo)
+        self._add_field(create_layout, "Dataset", self.create_dataset_combo)
         self.year_spin = QSpinBox()
         self.year_spin.setRange(1900, 2200)
         self.year_spin.setValue(QDate.currentDate().year())
-        self.year_spin.setToolTip("Year represented by this dataset revision")
-        self._add_field(create_layout, "DATA YEAR", self.year_spin)
+        self.year_spin.setToolTip("Year represented by this dataset version")
+        self._add_field(create_layout, "Year", self.year_spin)
+        # Parcel barangay picker (barangay mode only): one drawing per barangay.
+        self.create_barangay_combo = QComboBox()
+        self.create_barangay_combo.setToolTip(
+            "Barangay this parcel version belongs to"
+        )
+        self.create_barangay_field = self._add_field(
+            create_layout, "Barangay", self.create_barangay_combo
+        )
+        self.create_barangay_field.hide()
         self.new_parcel_button = QPushButton("New parcels layer")
         self.new_parcel_button.setObjectName("secondaryButton")
         self.new_parcel_button.setIcon(
@@ -221,6 +299,7 @@ class GisSyncDock(QDockWidget):
         create_actions.addWidget(self.new_parcel_button)
         create_actions.addWidget(self.add_parcel_button)
         create_layout.addSpacing(self._action_gap())
+        create_layout.addStretch(1)
         create_layout.addLayout(create_actions)
         self._create_dataset_changed()
         self.dataset_section = datasets
@@ -229,38 +308,21 @@ class GisSyncDock(QDockWidget):
         submit_layout = QVBoxLayout(submit)
         submit_layout.setContentsMargins(8, 8, 8, 8)
         submit_layout.setSpacing(5)
-        submit_layout.setAlignment(Qt.AlignTop)
         self.submit_layer_combo = QComboBox()
         self.submit_layer_combo.currentIndexChanged.connect(self._refresh_submit_state)
-        self._add_field(submit_layout, "LAYER", self.submit_layer_combo)
-        change_row = QHBoxLayout()
-        self.changed_count_label = QLabel("Changed: 0")
-        self.changed_count_label.setObjectName("changedCountLabel")
-        self.new_count_label = QLabel("New: 0")
-        self.new_count_label.setObjectName("newCountLabel")
-        change_row.addWidget(self.changed_count_label)
-        change_row.addWidget(self.new_count_label)
-        change_row.addStretch(1)
-        submit_layout.addLayout(change_row)
-        scope_row = QHBoxLayout()
-        self.all_changes_radio = QRadioButton("All")
-        self.all_changes_radio.setChecked(True)
-        self.selected_only_check = QRadioButton("Selected")
-        scope_row.addWidget(self.all_changes_radio)
-        scope_row.addWidget(self.selected_only_check)
-        scope_row.addStretch(1)
-        submit_layout.addLayout(scope_row)
-        self.refresh_layers_button = QPushButton("Refresh")
-        self.refresh_layers_button.setObjectName("secondaryButton")
-        self.refresh_layers_button.setIcon(
-            self._icon("/mActionRefresh.svg", QStyle.SP_BrowserReload)
+        self._add_field(submit_layout, "Layer", self.submit_layer_combo)
+        # Parcels version per barangay, so a save targets one barangay.
+        self.submit_barangay_combo = QComboBox()
+        self.submit_barangay_field = self._add_field(
+            submit_layout, "Barangay", self.submit_barangay_combo
         )
-        self.refresh_layers_button.clicked.connect(self._populate_submit_layers)
-        self._size_action_button(self.refresh_layers_button)
-        self.submit_button = QPushButton("Save to Central Hub")
+        self.submit_barangay_field.hide()
+        self.submit_button = QPushButton("Upload")
         self.submit_button.setObjectName("primaryButton")
+        # A save uploads the edit to Central Hub, so mirror the Download arrow:
+        # up for the outgoing write, down for the incoming Load.
         self.submit_button.setIcon(
-            self._icon("/mActionSaveEdits.svg", QStyle.SP_DialogApplyButton)
+            self._icon("/mActionArrowUp.svg", QStyle.SP_ArrowUp)
         )
         self.submit_button.setToolTip(
             "Enabled only when Central Hub advertises the versioned submission workflow "
@@ -271,23 +333,53 @@ class GisSyncDock(QDockWidget):
         self._size_action_button(self.submit_button)
         submit_actions = QVBoxLayout()
         submit_actions.setSpacing(6)
-        submit_actions.addWidget(self.refresh_layers_button)
         submit_actions.addWidget(self.submit_button)
         submit_layout.addSpacing(self._action_gap())
+        submit_layout.addStretch(1)
         submit_layout.addLayout(submit_actions)
         self.submit_section = submit
+
+        boundaries = QWidget()
+        boundaries_layout = QVBoxLayout(boundaries)
+        boundaries_layout.setContentsMargins(8, 8, 8, 8)
+        boundaries_layout.setSpacing(6)
+        self.boundaries_lede = QLabel(
+            "Load the selected LGU's barangay boundaries as a read-only "
+            "reference overlay, styled to match the Central Hub web maps."
+        )
+        self.boundaries_lede.setWordWrap(True)
+        self.boundaries_lede.setObjectName("fieldHint")
+        boundaries_layout.addWidget(self.boundaries_lede)
+        self.boundaries_lgu_label = QLabel("")
+        self.boundaries_lgu_label.setWordWrap(True)
+        boundaries_layout.addWidget(self.boundaries_lgu_label)
+        boundaries_layout.addSpacing(self._action_gap())
+        boundaries_layout.addStretch(1)
+        boundaries_actions = QVBoxLayout()
+        boundaries_actions.setSpacing(6)
+        boundaries_actions.addWidget(self.boundaries_button)
+        boundaries_layout.addLayout(boundaries_actions)
+        self.boundaries_section = boundaries
 
         self.workspace_tabs = QTabWidget()
         self.workspace_tabs.setObjectName("workspaceTabs")
         self.workspace_tabs.addTab(
-            datasets, self._icon("/mActionAddOgrLayer.svg", QStyle.SP_ArrowDown), "Download"
+            datasets, self._icon("/mActionArrowDown.svg", QStyle.SP_ArrowDown), "Download"
         )
         self.workspace_tabs.addTab(
-            submit, self._icon("/mActionSaveEdits.svg", QStyle.SP_DialogApplyButton), "Save"
+            submit, self._icon("/mActionArrowUp.svg", QStyle.SP_ArrowUp), "Save"
         )
         self.workspace_tabs.addTab(
             create, self._icon("/mActionCapturePolygon.svg", QStyle.SP_FileDialogNewFolder),
-            "Create / Entry",
+            "Create New",
+        )
+        self.workspace_tabs.addTab(
+            boundaries,
+            self._icon("/mActionAddPolygonLayer.svg", QStyle.SP_FileDialogDetailedView),
+            "Boundaries",
+        )
+        self.workspace_tabs.setMinimumHeight(
+            int(self.workspace_tabs.sizeHint().height() * 1.4)
         )
         layout.addWidget(self.workspace_tabs)
 
@@ -310,7 +402,7 @@ class GisSyncDock(QDockWidget):
 
     def _action_gap(self):
         spacing = self.style().pixelMetric(QStyle.PM_LayoutVerticalSpacing)
-        return max(8, int(spacing * 1.4))
+        return max(12, int(spacing * 1.4))
 
     @staticmethod
     def _size_action_button(button):
@@ -325,9 +417,10 @@ class GisSyncDock(QDockWidget):
         caption = QLabel(label)
         caption.setObjectName("fieldLabel")
         group_layout.addWidget(caption)
-        widget.setMinimumHeight(28)
+        widget.setMinimumHeight(30)
         group_layout.addWidget(widget)
         layout.addWidget(group)
+        return group
 
     def _section(self, number, title, subtitle, content, expanded):
         section = QFrame()
@@ -364,6 +457,26 @@ class GisSyncDock(QDockWidget):
     def _message(self, text, level=Qgis.Info):
         self.iface.messageBar().pushMessage("GIS Sync", text, level=level, duration=6)
 
+    # Progress is reported only through the QGIS message bar (info box); keep a
+    # single alias so status updates read clearly at the call sites.
+    _status = _message
+
+    def _begin_busy(self, text=None):
+        """Show the cycling busy bar for a download/upload and paint it now.
+
+        The following network call blocks in a nested event loop, so the bar is
+        forced to paint before it starts and keeps animating while it runs.
+        """
+        if text is not None:
+            self._message(text)
+        self.busy_bar.show()
+        # Paint the busy state before the blocking request begins.
+        QApplication.processEvents()
+
+    def _end_busy(self):
+        self.busy_bar.hide()
+        QApplication.processEvents()
+
     def connect_server(self):
         server = self.server_edit.text().strip()
         username = self.username_edit.text().strip()
@@ -377,7 +490,7 @@ class GisSyncDock(QDockWidget):
             self._message("Enter your Central Hub username and password.", Qgis.Warning)
             return
         self.connect_button.setEnabled(False)
-        self.status_label.setText("Connecting…")
+        self._begin_busy("Connecting…")
         try:
             client = CentralHubClient(server)
             identity = client.login(username, password)
@@ -387,10 +500,18 @@ class GisSyncDock(QDockWidget):
             self.catalog = catalog
             self.capabilities = capabilities
             self.writable_datasets = submission_datasets(capabilities)
+            self.parcel_drawing_mode = parcel_drawing_mode(capabilities)
+            self.parcel_barangays = parcel_barangays(capabilities)
+            self.zoning_plan_types = zoning_plan_types(capabilities)
+            self.boundaries_available, self.boundaries_color = boundaries_capability(
+                capabilities
+            )
+            self.boundaries_button.setEnabled(self.boundaries_available)
+            self._refresh_create_barangay()
             self._show_lgu_name(capabilities.get("lgu_name"))
             QSettings().setValue("gis-sync/server-url", server)
             self.password_edit.clear()
-            self.status_label.setText(
+            self._status(
                 "Connected as {0} ({1}) · API {2}".format(
                     identity["username"], identity.get("role") or "Viewer",
                     capabilities["api_version"],
@@ -398,6 +519,8 @@ class GisSyncDock(QDockWidget):
             )
             self._populate_catalog()
             self._populate_submit_layers()
+            self.header_refresh_button.setEnabled(True)
+            self.header_refresh_button.show()
             self.disconnect_button.setEnabled(True)
             self.disconnect_button.show()
             self.login_section.hide()
@@ -408,9 +531,9 @@ class GisSyncDock(QDockWidget):
             self.client = None
             self.catalog = []
             self.capabilities = None
-            self.status_label.setText("Connection failed: {0}".format(exc))
             self._message(str(exc), Qgis.Critical)
         finally:
+            self._end_busy()
             self.password_edit.clear()
             self.connect_button.setEnabled(True)
 
@@ -422,16 +545,25 @@ class GisSyncDock(QDockWidget):
         self.capabilities = None
         self._show_lgu_name(None)
         self.writable_datasets = set()
+        self.parcel_drawing_mode = PARCEL_MODE_BARANGAY
+        self.parcel_barangays = []
+        self.zoning_plan_types = []
         self.active_layer_id = None
         self.dataset_combo.clear()
         self.revision_combo.clear()
         self.load_button.setEnabled(False)
+        self.header_refresh_button.setEnabled(False)
+        self.header_refresh_button.hide()
         self.edit_button.setEnabled(False)
         self.add_parcel_button.setEnabled(False)
+        self.boundaries_button.setEnabled(False)
+        self.boundaries_available = False
+        self.boundaries_color = DEFAULT_BOUNDARY_COLOR
+        self._baseline_ids = {}
         self.disconnect_button.setEnabled(False)
         self.disconnect_button.hide()
         self.submit_button.setEnabled(False)
-        self.status_label.setText("Not connected")
+        self._status("Not connected")
         for widget in self.authenticated_widgets:
             widget.hide()
         self.login_section.show()
@@ -442,67 +574,257 @@ class GisSyncDock(QDockWidget):
         if name:
             text += " · " + name
         self.product_label.setText(text)
+        self.boundaries_lgu_label.setText(
+            "Boundaries for {0}.".format(name) if name else ""
+        )
 
     def _populate_catalog(self):
         self.dataset_combo.clear()
         for item in self.catalog:
             label = item.get("name", item["id"])
-            count = item.get("feature_count")
-            if count is not None:
-                label += " ({0:,})".format(count)
             self.dataset_combo.addItem(label, item["id"])
         self.load_button.setEnabled(bool(self.catalog))
         self._dataset_changed()
 
+    def refresh_current(self):
+        """Header refresh: reload datasets, versions, and the save layer list.
+
+        Keeps the current dataset selected when it is still available, so a staff
+        member can pull in a freshly published version without reconnecting.
+        """
+        if self.client is None:
+            return
+        current = self.dataset_combo.currentData()
+        self.header_refresh_button.setEnabled(False)
+        self._begin_busy("Refreshing from Central Hub…")
+        try:
+            advertised = self.capabilities["datasets"] if self.capabilities else None
+            self.catalog = normalize_catalog(self.client.datasets(), advertised)
+            self._populate_catalog()
+            index = self.dataset_combo.findData(current)
+            if index >= 0:
+                self.dataset_combo.setCurrentIndex(index)
+            self._populate_submit_layers()
+            self._message("Datasets and versions refreshed.")
+        except (ApiError, ProtocolError) as exc:
+            self._message(str(exc), Qgis.Critical)
+        finally:
+            self._end_busy()
+            self.header_refresh_button.setEnabled(self.client is not None)
+
+    # Backward-compatible alias for older projects/tests.
+    reload_catalog = refresh_current
+
     def _dataset_changed(self, *_args):
-        self.revision_combo.clear()
         dataset_id = self.dataset_combo.currentData()
         item = next((row for row in self.catalog if row["id"] == dataset_id), None)
         if item is None:
             return
-        revision = item.get("current_revision")
-        self.revision_combo.addItem(
-            "Current published{0}".format(" · " + str(revision) if revision else ""),
-            revision or "current",
+        self._refresh_download_barangay(dataset_id)
+        self._refresh_download_plan(dataset_id)
+        self._reload_download_versions(dataset_id)
+
+    def _refresh_download_plan(self, dataset_id):
+        """Show the plan picker (FLUP / CLUP / Zoning Ordinance) for clup."""
+        show = dataset_id == "clup" and bool(self.zoning_plan_types)
+        if show:
+            current = self.download_plan_combo.currentData()
+            self.download_plan_combo.blockSignals(True)
+            self.download_plan_combo.clear()
+            for plan_id, label in self.zoning_plan_types:
+                self.download_plan_combo.addItem(label, plan_id)
+            index = self.download_plan_combo.findData(current)
+            if index >= 0:
+                self.download_plan_combo.setCurrentIndex(index)
+            self.download_plan_combo.blockSignals(False)
+        self.download_plan_field.setVisible(show)
+
+    def _download_plan_type(self):
+        """The selected plan type on Download, or None when not applicable."""
+        if self.dataset_combo.currentData() == "clup" and self.zoning_plan_types:
+            return self.download_plan_combo.currentData()
+        return None
+
+    def _download_plan_changed(self, *_args):
+        self._reload_download_versions(self.dataset_combo.currentData())
+
+    def _refresh_download_barangay(self, dataset_id):
+        """Show a barangay picker for parcels in barangay mode on Download."""
+        show = (
+            dataset_id == "parcels"
+            and self.parcel_drawing_mode == PARCEL_MODE_BARANGAY
+            and bool(self.parcel_barangays)
         )
+        if show:
+            current = self.download_barangay_combo.currentText()
+            self.download_barangay_combo.blockSignals(True)
+            self.download_barangay_combo.clear()
+            for name in self.parcel_barangays:
+                self.download_barangay_combo.addItem(name, name)
+            index = self.download_barangay_combo.findText(current)
+            if index >= 0:
+                self.download_barangay_combo.setCurrentIndex(index)
+            self.download_barangay_combo.blockSignals(False)
+        self.download_barangay_field.setVisible(show)
+
+    def _download_barangay(self):
+        """The barangay selected on Download, or None when not applicable."""
+        if (
+            self.dataset_combo.currentData() == "parcels"
+            and self.parcel_drawing_mode == PARCEL_MODE_BARANGAY
+            and self.parcel_barangays
+        ):
+            return self.download_barangay_combo.currentData()
+        return None
+
+    def _download_barangay_changed(self, *_args):
+        self._reload_download_versions(self.dataset_combo.currentData())
+
+    def _reload_download_versions(self, dataset_id):
+        """Fetch the dataset's year/version history for the Download pickers."""
+        barangay = self._download_barangay()
+        plan_type = self._download_plan_type()
+        self._versions = []
+        if self.client is not None and dataset_id and hasattr(self.client, "versions"):
+            try:
+                payload = self.client.versions(
+                    dataset_id, barangay=barangay, plan_type=plan_type
+                )
+                rows = payload.get("versions") if isinstance(payload, dict) else None
+                if isinstance(rows, list):
+                    self._versions = [r for r in rows if isinstance(r, dict)]
+            except Exception:  # optional enhancement; never block Download
+                self._versions = []
+        # A selected barangay with no versions has nothing to download: show
+        # "No data" and disable Load instead of fetching an empty layer.
+        if barangay is not None and not self._versions:
+            self._show_download_no_data()
+            return
+        self._download_has_data = True
+        self.year_combo.setEnabled(True)
+        self.revision_combo.setEnabled(True)
+        self.year_combo.blockSignals(True)
+        self.year_combo.clear()
+        self.year_combo.addItem("Current published", None)
+        years = sorted({r.get("year") for r in self._versions if r.get("year")}, reverse=True)
+        for year in years:
+            self.year_combo.addItem(str(year), year)
+        self.year_combo.blockSignals(False)
+        self._year_changed()
+        self.load_button.setEnabled(self.client is not None)
+
+    def _show_download_no_data(self):
+        """Mark the Download pickers as empty and block Load."""
+        self._download_has_data = False
+        self.year_combo.blockSignals(True)
+        self.year_combo.clear()
+        self.year_combo.addItem("No data", None)
+        self.year_combo.setEnabled(False)
+        self.year_combo.blockSignals(False)
+        self.revision_combo.blockSignals(True)
+        self.revision_combo.clear()
+        self.revision_combo.addItem("No data", None)
+        self.revision_combo.setEnabled(False)
+        self.revision_combo.blockSignals(False)
+        self.load_button.setEnabled(False)
+
+    def _year_changed(self, *_args):
+        self.revision_combo.clear()
+        dataset_id = self.dataset_combo.currentData()
+        item = next((row for row in self.catalog if row["id"] == dataset_id), None)
+        year = self.year_combo.currentData()
+        if year is None:
+            revision = item.get("current_revision") if item else None
+            self.revision_combo.addItem(
+                "Current{0}".format(" · " + str(revision) if revision else ""),
+                revision or "current",
+            )
+            return
+        for row in self._versions:
+            if row.get("year") != year:
+                continue
+            label = "v{0}{1}".format(
+                row.get("version"), " · current" if row.get("published") else ""
+            )
+            self.revision_combo.addItem(label, row.get("revision"))
 
     def load_dataset(self):
-        if self.client is None:
+        if self.client is None or not self._download_has_data:
             return
         dataset = self.dataset_combo.currentData()
         revision = self.revision_combo.currentData() or "current"
+        barangay = self._download_barangay()
+        plan_type = self._download_plan_type()
         self.load_button.setEnabled(False)
-        self.status_label.setText("Loading {0}…".format(dataset))
+        self._begin_busy("Loading {0}…".format(dataset))
         try:
             pages = []
             cursor = None
             while True:
-                page = self.client.features(dataset, revision=revision, cursor=cursor)
+                page = self.client.features(
+                    dataset, revision=revision, cursor=cursor, barangay=barangay,
+                    plan_type=plan_type,
+                )
                 pages.append(page)
                 _features, cursor = feature_page(page)
                 if not cursor:
                     break
             collection = merge_feature_pages(pages)
-            name = "Central Hub · {0} · {1}".format(dataset.upper(), revision)
+            # clup has no barangay, so the plan label fills the name's suffix.
+            plan_label = dict(self.zoning_plan_types).get(plan_type) if plan_type else None
+            name = self._layer_display_name(dataset, revision, barangay or plan_label)
             layer = load_feature_collection(name, collection, dataset=dataset)
             layer.setCustomProperty("gis-sync/dataset", dataset)
             layer.setCustomProperty("gis-sync/revision", str(revision))
+            if barangay:
+                # Remember the barangay so an edit saves back to the same one.
+                layer.setCustomProperty("gis-sync/barangay", barangay)
+            if plan_type:
+                # Remember which plan layer this is (FLUP / CLUP / Zoning).
+                layer.setCustomProperty("gis-sync/plan_type", plan_type)
             self.active_layer_id = layer.id()
-            self.edit_button.setText("Start editing loaded layer")
+            # Remember the loaded content so an unchanged layer is not re-saved
+            # as an identical next version.
+            self._store_baseline_fingerprint(layer, dataset)
+            self.edit_button.setText("Start editing")
             self.edit_button.setEnabled(True)
             self.add_parcel_button.setEnabled(dataset == "parcels")
             self._populate_submit_layers()
-            self.status_label.setText(
-                "Loaded {0:,} {1} features · revision {2}".format(
+            self._status(
+                "Loaded {0:,} {1} features · version {2}".format(
                     layer.featureCount(), dataset, revision
                 )
             )
             self._message("{0} loaded from Central Hub.".format(dataset.title()))
         except (ApiError, ProtocolError) as exc:
-            self.status_label.setText("Load failed: {0}".format(exc))
             self._message(str(exc), Qgis.Critical)
         finally:
+            self._end_busy()
             self.load_button.setEnabled(self.client is not None)
+
+    def load_boundaries(self):
+        """Load the LGU's barangay boundaries as a read-only violet overlay."""
+        if self.client is None or not self.boundaries_available:
+            return
+        self.boundaries_button.setEnabled(False)
+        self._begin_busy("Loading barangay boundaries…")
+        try:
+            collection = self.client.boundaries()
+            # Validate it is a GeoJSON FeatureCollection before loading.
+            feature_page(collection)
+            layer = load_boundary_overlay(collection, color=self.boundaries_color)
+            count = layer.featureCount()
+            self._status(
+                "Loaded {0:,} barangay boundaries.".format(count)
+            )
+            self._message("Barangay boundaries loaded from Central Hub.")
+        except (ApiError, ProtocolError) as exc:
+            self._message(str(exc), Qgis.Critical)
+        finally:
+            self._end_busy()
+            self.boundaries_button.setEnabled(
+                self.client is not None and self.boundaries_available
+            )
 
     def start_editing(self):
         layer = QgsProject.instance().mapLayer(self.active_layer_id)
@@ -511,11 +833,12 @@ class GisSyncDock(QDockWidget):
             self._message("Load a Central Hub dataset first.", Qgis.Warning)
             return
         if layer.isEditable() or layer.startEditing():
-            self.status_label.setText(
+            self._capture_baseline_ids(layer)
+            self._status(
                 "Editing {0}. Use QGIS editing tools, then create a draft version "
                 "when the server permits submissions.".format(layer.name())
             )
-            self.edit_button.setText("Layer is ready for editing")
+            self.edit_button.setText("Editing")
             self.edit_button.setEnabled(False)
             self._message("Editing enabled for {0}.".format(layer.name()))
         else:
@@ -527,7 +850,7 @@ class GisSyncDock(QDockWidget):
         singular = {"parcels": "parcel", "buildings": "building",
                     "clup": "zone", "hazards": "hazard",
                     "business_permits": "business"}[dataset]
-        self.new_parcel_button.setText("New {0} layer".format(label.lower()))
+        self.new_parcel_button.setText("New layer")
         self.add_parcel_button.setText("Add {0}".format(singular))
         self.add_parcel_button.setIcon(self._icon(
             "/mActionCapturePoint.svg" if dataset == "business_permits"
@@ -535,12 +858,40 @@ class GisSyncDock(QDockWidget):
             QStyle.SP_FileDialogNewFolder,
         ))
         self.add_parcel_button.setEnabled(False)
+        self._refresh_create_barangay()
+
+    def _refresh_create_barangay(self):
+        """Show the barangay picker only for parcels in barangay mode."""
+        dataset = self.create_dataset_combo.currentData() or "parcels"
+        show = (
+            dataset == "parcels"
+            and self.parcel_drawing_mode == PARCEL_MODE_BARANGAY
+            and bool(self.parcel_barangays)
+        )
+        if show:
+            current = self.create_barangay_combo.currentText()
+            self.create_barangay_combo.blockSignals(True)
+            self.create_barangay_combo.clear()
+            for name in self.parcel_barangays:
+                self.create_barangay_combo.addItem(name, name)
+            index = self.create_barangay_combo.findText(current)
+            if index >= 0:
+                self.create_barangay_combo.setCurrentIndex(index)
+            self.create_barangay_combo.blockSignals(False)
+        self.create_barangay_field.setVisible(show)
 
     def create_entry_layer(self):
         """Create an editable workspace for the selected Central Hub dataset."""
         dataset = self.create_dataset_combo.currentData() or "parcels"
         year = self.year_spin.value()
-        layer = create_empty_dataset_layer(dataset, year=year)
+        barangay = None
+        if (
+            dataset == "parcels"
+            and self.parcel_drawing_mode == PARCEL_MODE_BARANGAY
+            and self.parcel_barangays
+        ):
+            barangay = self.create_barangay_combo.currentData()
+        layer = create_empty_dataset_layer(dataset, year=year, barangay=barangay)
         self.active_layer_id = layer.id()
         self._activate_layer(layer)
         layer.startEditing()
@@ -549,7 +900,7 @@ class GisSyncDock(QDockWidget):
         self.add_parcel_button.setEnabled(True)
         self._populate_submit_layers()
         location_action = "place a point" if dataset == "business_permits" else "draw a polygon"
-        self.status_label.setText(
+        self._status(
             "{0} {1} workspace ready · {2}, then complete the form.".format(
                 dataset.replace("_", " ").title(), year, location_action
             )
@@ -577,7 +928,7 @@ class GisSyncDock(QDockWidget):
             self._message("Use QGIS Add Polygon Feature to draw the feature.")
             return
         action().trigger()
-        self.status_label.setText(
+        self._status(
             "Digitizing {0} · click the boundary, right-click to finish, then fill the form.".format(
                 dataset
             )
@@ -624,15 +975,13 @@ class GisSyncDock(QDockWidget):
 
     def _refresh_submit_state(self, *_args):
         layer, dataset = self._selected_submit_layer()
-        changed, added = self._layer_change_counts(layer)
-        self.changed_count_label.setText("Changed: {0}".format(changed))
-        self.new_count_label.setText("New: {0}".format(added))
         enabled = (
             self.client is not None
             and dataset is not None
             and dataset in self.writable_datasets
         )
         self.submit_button.setEnabled(enabled)
+        self._refresh_submit_barangays(layer, dataset)
         if layer is None:
             self.submit_button.setToolTip("Load a Central Hub dataset to submit edits.")
         elif not enabled:
@@ -642,37 +991,170 @@ class GisSyncDock(QDockWidget):
         else:
             self.submit_button.setToolTip("Stage these features as a versioned draft.")
 
-    @staticmethod
-    def _layer_change_counts(layer):
-        """Return edited-existing and newly added feature counts for a QGIS layer."""
-        if layer is None or not layer.isEditable():
-            return 0, 0
-        edit_buffer = layer.editBuffer()
-        if edit_buffer is None:
-            return 0, 0
-        added_features = edit_buffer.addedFeatures()
-        changed_ids = set(edit_buffer.changedAttributeValues().keys())
-        changed_ids.update(edit_buffer.changedGeometries().keys())
-        changed_ids.difference_update(added_features.keys())
-        return len(changed_ids), len(added_features)
+    def _refresh_submit_barangays(self, layer, dataset):
+        """Show a barangay picker for parcels, filled from the layer's features."""
+        # City/municipal mode draws one version for the whole LGU, so no
+        # barangay choice is shown; the server keys it under the city name.
+        if (
+            dataset != "parcels"
+            or layer is None
+            or self.parcel_drawing_mode == PARCEL_MODE_CITY
+        ):
+            self.submit_barangay_field.hide()
+            return
+        current = self.submit_barangay_combo.currentText()
+        names = set()
+        field_index = layer.fields().indexOf("barangay_name")
+        if field_index >= 0:
+            for feature in layer.getFeatures():
+                value = feature.attribute("barangay_name")
+                if value:
+                    names.add(str(value).strip())
+        self.submit_barangay_combo.blockSignals(True)
+        self.submit_barangay_combo.clear()
+        for name in sorted(names):
+            self.submit_barangay_combo.addItem(name, name)
+        index = self.submit_barangay_combo.findText(current)
+        if index >= 0:
+            self.submit_barangay_combo.setCurrentIndex(index)
+        self.submit_barangay_combo.blockSignals(False)
+        self.submit_barangay_field.show()
+
+    def _submit_barangay(self, layer, dataset):
+        """The barangay a save targets, or None when not applicable."""
+        city_mode = (
+            dataset == "parcels"
+            and self.parcel_drawing_mode == PARCEL_MODE_CITY
+        )
+        if dataset != "parcels" or city_mode:
+            return None, city_mode
+        barangay = (
+            self.submit_barangay_combo.currentData()
+            or layer.customProperty("gis-sync/barangay")
+        )
+        return barangay, city_mode
+
+    def _build_layer_payload(self, layer, dataset, barangay, city_mode):
+        """Build the validated submission payload for a layer (may raise)."""
+        raw_features = collect_features(layer, selected_only=False)
+        base_revision = layer.customProperty("gis-sync/revision") or "current"
+        # Carry the Create New year (stored on the layer) so the server records
+        # the version under the chosen year, not the latest one.
+        year = layer.customProperty("gis-sync/year")
+        return build_submission(
+            dataset, base_revision, raw_features, barangay=barangay, year=year,
+            city_mode=city_mode,
+        )
+
+    def _store_baseline_fingerprint(self, layer, dataset):
+        """Record the layer's current content hash for later no-change checks.
+
+        A layer whose features do not all validate yet (e.g. a half-filled
+        data-entry layer) simply stores no baseline, so the first real save
+        still uploads.
+        """
+        barangay, city_mode = self._submit_barangay(layer, dataset)
+        try:
+            payload = self._build_layer_payload(layer, dataset, barangay, city_mode)
+        except ProtocolError:
+            layer.removeCustomProperty("gis-sync/fingerprint")
+            return
+        fingerprint = features_fingerprint(payload["features"]["features"])
+        if fingerprint is not None:
+            layer.setCustomProperty("gis-sync/fingerprint", fingerprint)
+
+    def _capture_baseline_ids(self, layer):
+        """Snapshot feature id -> identity so a diff save can name deletions."""
+        dataset = layer.customProperty("gis-sync/dataset")
+        field = identity_field(dataset) if dataset else None
+        if dataset in DIFF_DATASETS and field:
+            self._baseline_ids[layer.id()] = baseline_identity_map(layer, field)
+
+    def _use_diff_save(self, layer, dataset):
+        """Incremental save: a diff-dataset layer loaded from a real version and
+        currently in QGIS edit mode (so an edit buffer exists to diff)."""
+        revision = layer.customProperty("gis-sync/revision")
+        return (
+            dataset in DIFF_DATASETS
+            and layer.isEditable()
+            and layer.editBuffer() is not None
+            and bool(revision)
+            and revision != "current"
+            and not layer.customProperty("gis-sync/local-draft")
+        )
+
+    def _submit_diff(self, layer, dataset):
+        """Send only the edited/added/deleted features (buildings at scale)."""
+        field = identity_field(dataset)
+        baseline = self._baseline_ids.get(layer.id(), {})
+        added, updated, deleted = collect_layer_diff(layer, field, baseline)
+        base_revision = layer.customProperty("gis-sync/revision") or "current"
+        try:
+            payload = build_diff_submission(
+                dataset, base_revision, added, updated, deleted
+            )
+        except ProtocolError as exc:
+            # Includes the "no changes to save" case.
+            self._message(str(exc), Qgis.Info)
+            return
+        count = diff_change_count(payload)
+        confirm = QMessageBox.question(
+            self,
+            "Save to Central Hub?",
+            "Save {0} {1} change(s) to Central Hub?".format(count, dataset),
+            QMessageBox.Yes | QMessageBox.Cancel,
+            QMessageBox.Cancel,
+        )
+        if confirm != QMessageBox.Yes:
+            return
+        self.submit_button.setEnabled(False)
+        self._begin_busy("Saving {0}…".format(dataset))
+        try:
+            result = self.client.submit_draft(dataset, payload)
+            _draft_id, _status, accepted, message = summarize_submission_result(result)
+            # Fold the edits into the local layer and re-point it at the new
+            # version, so the next edit diffs against what was just saved.
+            if layer.isEditable():
+                layer.commitChanges()
+            self._adopt_saved_version(layer, dataset, result, None)
+            self._capture_baseline_ids(layer)
+            self.edit_button.setText("Start editing")
+            self.edit_button.setEnabled(True)
+            self._status(
+                "{0} · {1} change(s)".format(message, accepted or count)
+            )
+            self._message(message)
+        except (ApiError, ProtocolError) as exc:
+            self._message(str(exc), Qgis.Critical)
+        finally:
+            self._end_busy()
+            self._refresh_submit_state()
 
     def submit_draft(self):
         layer, dataset = self._selected_submit_layer()
         if layer is None or dataset not in self.writable_datasets or self.client is None:
             return
-        selected_only = self.selected_only_check.isChecked()
-        if selected_only and layer.selectedFeatureCount() == 0:
-            self._message("Select features first, or clear 'selected only'.", Qgis.Warning)
+        if self._use_diff_save(layer, dataset):
+            self._submit_diff(layer, dataset)
+            return
+        barangay, city_mode = self._submit_barangay(layer, dataset)
+        if dataset == "parcels" and not city_mode and not barangay:
+            self._message("Choose a barangay for this parcel save.", Qgis.Warning)
             return
         try:
-            raw_features = collect_features(layer, selected_only=selected_only)
-            base_revision = layer.customProperty("gis-sync/revision") or "current"
-            payload = build_submission(
-                dataset, base_revision, raw_features
-            )
+            payload = self._build_layer_payload(layer, dataset, barangay, city_mode)
         except ProtocolError as exc:
-            self.status_label.setText("Submission blocked: {0}".format(exc))
             self._message(str(exc), Qgis.Warning)
+            return
+        current_fingerprint = features_fingerprint(payload["features"]["features"])
+        baseline = layer.customProperty("gis-sync/fingerprint")
+        if baseline and current_fingerprint == baseline:
+            # Nothing changed since the loaded/last-saved version: saving would
+            # only create an identical next version, so skip the upload.
+            self._message(
+                "No changes since the last saved version — nothing uploaded.",
+                Qgis.Info,
+            )
             return
         count = len(payload["features"]["features"])
         confirm = QMessageBox.question(
@@ -685,21 +1167,45 @@ class GisSyncDock(QDockWidget):
         if confirm != QMessageBox.Yes:
             return
         self.submit_button.setEnabled(False)
-        self.status_label.setText("Submitting {0} draft…".format(dataset))
+        self._begin_busy("Saving {0}…".format(dataset))
         try:
             result = self.client.submit_draft(dataset, payload)
-            draft_id, status, accepted, message = summarize_submission_result(result)
-            self.status_label.setText(
-                "Draft {0} · status {1} · {2} feature(s)".format(
-                    draft_id or "(pending id)", status, accepted or count
-                )
+            _draft_id, _status, accepted, message = summarize_submission_result(result)
+            # The save became version N+1: re-point and rename the layer to it so
+            # a following edit extends the new latest version, and remember its
+            # content so an unchanged re-save is skipped.
+            self._adopt_saved_version(layer, dataset, result, current_fingerprint)
+            self._status(
+                "{0} · {1} feature(s)".format(message, accepted or count)
             )
             self._message(message)
         except (ApiError, ProtocolError) as exc:
-            self.status_label.setText("Submission failed: {0}".format(exc))
             self._message(str(exc), Qgis.Critical)
         finally:
+            self._end_busy()
             self._refresh_submit_state()
+
+    @staticmethod
+    def _layer_display_name(dataset, revision, barangay):
+        suffix = " · {0}".format(barangay) if barangay else ""
+        return "Central Hub · {0} · {1}{2}".format(
+            dataset.upper(), revision, suffix
+        )
+
+    def _adopt_saved_version(self, layer, dataset, result, fingerprint):
+        """Re-point a saved layer at the version the server just created."""
+        if fingerprint is not None:
+            layer.setCustomProperty("gis-sync/fingerprint", fingerprint)
+        revision = submission_revision(dataset, result)
+        if not revision:
+            return
+        layer.setCustomProperty("gis-sync/revision", revision)
+        # A saved edit always extends from the current published year/version,
+        # never from the one-off Create New year, so drop that hint.
+        layer.removeCustomProperty("gis-sync/year")
+        barangay = layer.customProperty("gis-sync/barangay")
+        layer.setName(self._layer_display_name(dataset, revision, barangay))
+        self._populate_submit_layers()
 
     def cleanup(self):
         self.disconnect_server()

@@ -1,12 +1,19 @@
 import unittest
 
 from gis_sync.core.protocol import (
+    DEFAULT_BOUNDARY_COLOR,
     ProtocolError,
+    boundaries_capability,
+    build_diff_submission,
     build_submission,
+    diff_change_count,
+    features_fingerprint,
+    identity_field,
     is_allowed_server_url,
     merge_feature_pages,
     normalize_catalog,
     submission_datasets,
+    submission_revision,
     summarize_submission_result,
     validate_capabilities,
     validate_feature,
@@ -154,19 +161,29 @@ class SubmissionProtocolTest(unittest.TestCase):
             validate_feature("parcels", _parcel_feature(year=1800))
 
     def test_parcel_submission_keeps_ready_columns_and_strips_lineage(self):
-        payload = build_submission("parcels", "parcels:12", [_parcel_feature()])
+        payload = build_submission(
+            "parcels", "parcels:12", [_parcel_feature()], barangay="Apokon"
+        )
         properties = payload["features"]["features"][0]["properties"]
         self.assertEqual("PARCEL-1", properties["parcel_id"])
         self.assertEqual(450.5, properties["area_sqm"])
         self.assertNotIn("source_ref", properties)
+        self.assertEqual("Apokon", payload["barangay"])
+
+    def test_parcel_submission_requires_a_barangay(self):
+        with self.assertRaises(ProtocolError):
+            build_submission("parcels", "current", [_parcel_feature()])
 
     def test_parcel_submission_validates_identity_and_values(self):
         with self.assertRaises(ProtocolError):
-            build_submission("parcels", "current", [_parcel_feature(area_sqm=-1)])
+            build_submission(
+                "parcels", "current", [_parcel_feature(area_sqm=-1)], barangay="Apokon"
+            )
         with self.assertRaises(ProtocolError):
             build_submission(
                 "parcels", "current",
                 [_parcel_feature("DUP"), _parcel_feature("DUP")],
+                barangay="Apokon",
             )
 
     def test_validate_feature_strips_server_managed_fields(self):
@@ -205,6 +222,154 @@ class SubmissionProtocolTest(unittest.TestCase):
     def test_build_submission_rejects_empty_batch(self):
         with self.assertRaises(ProtocolError):
             build_submission("buildings", "current", [])
+
+    def test_build_submission_sends_the_chosen_version_year(self):
+        payload = build_submission(
+            "buildings", "current", [_building_feature("A")], year=2027,
+        )
+        self.assertEqual(2027, payload["year"])
+
+    def test_build_submission_omits_year_when_not_given(self):
+        payload = build_submission("buildings", "current", [_building_feature("A")])
+        self.assertNotIn("year", payload)
+
+    def test_build_submission_rejects_out_of_range_year(self):
+        with self.assertRaises(ProtocolError):
+            build_submission(
+                "buildings", "current", [_building_feature("A")], year=1800,
+            )
+
+    def test_parcel_drawing_mode_defaults_to_barangay(self):
+        from gis_sync.core.protocol import parcel_drawing_mode
+
+        self.assertEqual("barangay", parcel_drawing_mode({}))
+        self.assertEqual(
+            "barangay", parcel_drawing_mode({"parcels": {"drawing_mode": "nonsense"}})
+        )
+
+    def test_parcel_drawing_mode_reads_city(self):
+        from gis_sync.core.protocol import parcel_drawing_mode
+
+        self.assertEqual(
+            "city",
+            parcel_drawing_mode({"parcels": {"drawing_mode": "city", "city_name": "X"}}),
+        )
+
+    def test_parcel_barangays_read_from_capabilities(self):
+        from gis_sync.core.protocol import parcel_barangays
+
+        self.assertEqual([], parcel_barangays({}))
+        self.assertEqual(
+            ["Alpha", "Beta"],
+            parcel_barangays({"parcels": {"barangays": ["Alpha", "Beta", ""]}}),
+        )
+
+    def test_city_mode_parcel_submission_needs_no_barangay(self):
+        payload = build_submission(
+            "parcels", "current", [_parcel_feature()], city_mode=True,
+        )
+        self.assertNotIn("barangay", payload)
+
+    def test_barangay_mode_parcel_submission_still_requires_barangay(self):
+        with self.assertRaises(ProtocolError):
+            build_submission("parcels", "current", [_parcel_feature()])
+
+    def test_features_fingerprint_is_stable_and_order_independent(self):
+        a = _building_feature("A")
+        b = _building_feature("B")
+        self.assertEqual(
+            features_fingerprint([a, b]), features_fingerprint([b, a])
+        )
+        # Key ordering within properties must not change the hash.
+        reordered = {
+            "type": "Feature",
+            "geometry": a["geometry"],
+            "properties": dict(reversed(list(a["properties"].items()))),
+        }
+        self.assertEqual(
+            features_fingerprint([a]), features_fingerprint([reordered])
+        )
+
+    def test_features_fingerprint_changes_with_content(self):
+        base = features_fingerprint([_building_feature("A")])
+        self.assertNotEqual(
+            base, features_fingerprint([_building_feature("A", owner_name="New")])
+        )
+        self.assertNotEqual(base, features_fingerprint([]))
+
+    def test_zoning_plan_types_read_from_capabilities(self):
+        from gis_sync.core.protocol import zoning_plan_types
+
+        self.assertEqual([], zoning_plan_types({}))
+        caps = {"zoning": {"plan_types": [
+            {"id": "flup", "label": "Forest Land Use Plan"},
+            {"id": "clup", "label": "Comprehensive Land Use Plan"},
+            {"id": "zoning", "label": "Zoning Ordinance"},
+            {"label": "no id dropped"},
+        ]}}
+        self.assertEqual(
+            [("flup", "Forest Land Use Plan"),
+             ("clup", "Comprehensive Land Use Plan"),
+             ("zoning", "Zoning Ordinance")],
+            zoning_plan_types(caps),
+        )
+
+    def test_boundaries_capability_reports_availability_and_color(self):
+        self.assertEqual((False, DEFAULT_BOUNDARY_COLOR), boundaries_capability({}))
+        self.assertEqual(
+            (False, DEFAULT_BOUNDARY_COLOR),
+            boundaries_capability({"boundaries": {"available": False}}),
+        )
+        self.assertEqual(
+            (True, "#534AB7"),
+            boundaries_capability({"boundaries": {"available": True, "color": "#534AB7"}}),
+        )
+        # Available but no/invalid color falls back to the Central Hub default.
+        self.assertEqual(
+            (True, DEFAULT_BOUNDARY_COLOR),
+            boundaries_capability({"boundaries": {"available": True}}),
+        )
+
+    def test_submission_revision_builds_dataset_year_version(self):
+        self.assertEqual(
+            "business_permits:2023:8",
+            submission_revision("business_permits", {"year": 2023, "version": 8}),
+        )
+        self.assertIsNone(submission_revision("buildings", {"version": 8}))
+        self.assertIsNone(submission_revision("buildings", "nope"))
+
+    def test_identity_field(self):
+        self.assertEqual("building_id", identity_field("buildings"))
+        self.assertEqual("parcel_id", identity_field("parcels"))
+        self.assertIsNone(identity_field("nope"))
+
+    def test_build_diff_submission_shapes_added_updated_deleted(self):
+        payload = build_diff_submission(
+            "buildings", "buildings:2023:1",
+            added=[_building_feature("A")],
+            updated=[_building_feature("B")],
+            deleted=["C", " C ", "", "A"],  # dedup, drop blank, drop write-conflict
+        )
+        self.assertEqual("buildings:2023:1", payload["base_revision"])
+        diff = payload["diff"]
+        self.assertEqual(["A"], [f["properties"]["building_id"] for f in diff["added"]])
+        self.assertEqual(["B"], [f["properties"]["building_id"] for f in diff["updated"]])
+        self.assertEqual(["C"], diff["deleted"])  # "A" dropped: it is written
+        self.assertEqual(3, diff_change_count(payload))
+        # Lineage still stripped on diff features.
+        self.assertNotIn("source_ref", diff["added"][0]["properties"])
+
+    def test_build_diff_submission_rejects_empty_change(self):
+        with self.assertRaises(ProtocolError):
+            build_diff_submission("buildings", "buildings:2023:1", [], [], [])
+
+    def test_build_diff_submission_rejects_duplicate_identity(self):
+        with self.assertRaises(ProtocolError):
+            build_diff_submission(
+                "buildings", "buildings:2023:1",
+                added=[_building_feature("A")], updated=[_building_feature("A")],
+                deleted=[],
+            )
 
     def test_summarize_submission_result(self):
         draft_id, status, accepted, message = summarize_submission_result(

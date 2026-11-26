@@ -1,54 +1,72 @@
 # Architecture
 
-GIS Sync is a QGIS client for Central Hub's versioned desktop API. Central Hub
-remains authoritative for authentication, authorization, validation, CRS
-transformation, revisions, lineage, and publication. The plugin never connects
-directly to PostGIS or Django models.
+GIS Sync is a small QGIS client for Central Hub. It downloads published data
+and, when the server allows it, sends edited data back as a draft for review.
+It never connects directly to PostGIS or Django.
+
+## Data flow
 
 ```text
 QGIS dock
-  -> dataset catalog / edit-session services
-  -> Central Hub API adapter (QgsNetworkAccessManager)
-  -> JWT /api/v1 endpoints
-  -> server selectors for published datasets
+  -> plugin rules and data checks
+  -> QGIS network manager
+  -> Central Hub API v1
+  -> published data or a saved draft
 ```
 
-## Package boundaries
+Central Hub remains responsible for sign-in, access rules, final validation,
+version numbers, review, and publication.
+
+## Code layout
 
 ```text
 gis_sync/
-  core/       protocol validation and sync rules; no QGIS or Qt imports
-  adapters/   Central Hub HTTP, GeoJSON/QGIS layers, styles and sync state
-  ui/         connection, catalog, revision, validation and submission views
-  plugin.py   thin QGIS lifecycle only
+  core/       plain Python rules and data checks; no QGIS or Qt imports
+  adapters/   Central Hub requests and conversion between GeoJSON and QGIS
+  ui/         the dock, dialogs, and user actions
+  plugin.py   QGIS startup and shutdown hooks
 ```
 
-The access token is held in memory. The password is cleared after login. QGIS
-settings may retain only the non-secret server URL; projects may retain only
-server, dataset, and revision metadata. Network calls use
-`QgsNetworkAccessManager` so QGIS proxy and TLS configuration is honored.
+Keeping these parts separate allows most rules to be tested without starting
+QGIS. Only `adapters/` talks to QGIS or the network.
 
-## Read workflow
+## Sign-in and local data
 
-1. Log in through `/api/v1/auth/login/`;
-2. verify `/api/v1/capabilities/`, bearer-JWT authentication, and the supported
-   API major version;
-3. discover authorized datasets and current revisions;
-4. read cursor-paginated EPSG:4326 GeoJSON;
-5. deduplicate stable feature IDs and create QGIS layers without plaintext temp
-   files; and
-6. record the loaded revision as the base for any later edit session.
+- The access token is kept in memory.
+- The password is cleared after sign-in.
+- QGIS settings may store only the non-secret server address.
+- A QGIS layer may store the server dataset ID and the version it came from.
+- No plain-text temporary GeoJSON files are created.
 
-## Write workflow
+Requests use `QgsNetworkAccessManager`, which follows the proxy, certificate,
+and TLS settings in QGIS.
 
-The installed Central Hub v1 integration is currently read-only and advertises
-`supports_submissions: false`. The plugin therefore disables submission controls
-while still allowing authenticated catalog discovery and dataset loading.
+## Download flow
 
-The plugin contains a guarded client for the planned versioned-draft workflow at
-`POST /api/v1/datasets/<id>/submissions/`. It can be enabled only by a future
-capabilities document containing
-`submissions: {mode: "versioned-draft", datasets: [...]}`. Draft payloads carry
-stable IDs and a base revision, are validated before transport, and never publish
-or write directly to the database. The current server does not expose that write
-endpoint, so no write request is made.
+1. Sign in at `POST /api/v1/auth/login/`.
+2. Check `GET /api/v1/capabilities/` to confirm the server is compatible and to
+   learn what the account may do.
+3. Read the available datasets from `GET /api/v1/datasets/`.
+4. Download pages of EPSG:4326 GeoJSON from
+   `GET /api/v1/datasets/<id>/features/`.
+5. Remove duplicate feature IDs and build an in-memory QGIS layer.
+6. Remember the source version so later edits can be based on the correct data.
+
+## Save flow
+
+Saving is available only when Central Hub lists the dataset as writable. The
+plugin then:
+
+1. reads all features from the chosen QGIS layer;
+2. converts geometry to EPSG:4326;
+3. checks required IDs, geometry, duplicate IDs, and numeric values;
+4. removes fields managed by the server;
+5. asks the user to confirm; and
+6. sends the data to `POST /api/v1/datasets/<id>/submissions/`.
+
+Central Hub stores the result as a draft. The plugin cannot publish it or write
+directly to the database.
+
+In the API, this feature is named `versioned-draft`, and the source version is
+still carried in the `base_revision` field. Those names are kept in code for
+API compatibility; the QGIS interface uses the simpler word **version**.
