@@ -272,6 +272,11 @@ PARCEL_MODE_CITY = "city"
 # not advertise a color.
 DEFAULT_BOUNDARY_COLOR = "#534AB7"
 
+# Default Central Hub server URL the sign-in settings restore to when the user
+# resets them. A loopback development URL is a permitted server (see
+# ``is_allowed_server_url``); installations override it from the settings view.
+DEFAULT_SERVER_URL = "http://127.0.0.1:8000/"
+
 
 def boundaries_capability(capabilities):
     """Return ``(available, color)`` for the barangay boundaries overlay.
@@ -397,7 +402,7 @@ def validate_feature(dataset, feature):
 
 
 def build_submission(dataset, base_revision, features, note="", barangay=None,
-                     year=None, city_mode=False):
+                     year=None, city_mode=False, plan_type=None):
     """Assemble a validated draft-submission payload.
 
     Enforces the identity rule that matters for a cadastral hub: the stable
@@ -408,6 +413,10 @@ def build_submission(dataset, base_revision, features, note="", barangay=None,
     ``year`` is the version year chosen on the Create New tab. It is sent as a
     top-level field so the server records the new version under that exact year
     (e.g. business permits), instead of defaulting to the latest version's year.
+
+    ``plan_type`` is the Land Use & Zoning layer kind (FLUP / CLUP / Zoning) for
+    the ``clup`` dataset. It is sent as a top-level field so a Forest Land Use
+    edit is saved back as FLUP instead of collapsing into CLUP.
     """
     if dataset not in WRITABLE_FIELDS:
         raise ProtocolError("Dataset '{0}' is not writable.".format(dataset))
@@ -444,6 +453,8 @@ def build_submission(dataset, base_revision, features, note="", barangay=None,
         payload["barangay"] = barangay.strip()
     if year is not None:
         payload["year"] = year
+    if dataset == "clup" and plan_type:
+        payload["plan_type"] = plan_type
     return payload
 
 

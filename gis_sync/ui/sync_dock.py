@@ -38,6 +38,7 @@ from ..adapters.layer_loader import (
 )
 from ..core.protocol import (
     DEFAULT_BOUNDARY_COLOR,
+    DEFAULT_SERVER_URL,
     DIFF_DATASETS,
     ProtocolError,
     boundaries_capability,
@@ -166,23 +167,57 @@ class GisSyncDock(QDockWidget):
         connection_layout = QVBoxLayout(self.login_section)
         connection_layout.setContentsMargins(8, 8, 8, 8)
         connection_layout.setSpacing(5)
+
+        # Gear toggle pinned top-left. The server URL lives behind it: the
+        # default view shows only username/password/Connect, and the gear flips
+        # the card to a settings view with the server URL and a Default reset.
+        settings_row = QHBoxLayout()
+        settings_row.setContentsMargins(0, 0, 0, 0)
+        self.settings_button = QToolButton()
+        self.settings_button.setObjectName("settingsToggle")
+        self.settings_button.setCheckable(True)
+        self.settings_button.setAutoRaise(True)
+        self.settings_button.setIcon(
+            self._icon("/mActionOptions.svg", QStyle.SP_FileDialogDetailedView)
+        )
+        self.settings_button.setToolTip("Server settings")
+        self.settings_button.toggled.connect(self._toggle_login_settings)
+        settings_row.addWidget(self.settings_button, 0, Qt.AlignLeft)
+        settings_row.addStretch(1)
+        connection_layout.addLayout(settings_row)
+
         self.server_edit = QLineEdit()
         self.server_edit.setPlaceholderText("https://central-hub.example")
-        self.server_edit.setText(QSettings().value("gis-sync/server-url", ""))
+        self.server_edit.setText(
+            QSettings().value("gis-sync/server-url", DEFAULT_SERVER_URL)
+        )
         self.username_edit = QLineEdit()
         self.username_edit.setPlaceholderText("Staff username")
         self.password_edit = QLineEdit()
         self.password_edit.setPlaceholderText("Password")
         self.password_edit.setEchoMode(QLineEdit.Password)
-        self._add_field(connection_layout, "Server", self.server_edit)
-        self._add_field(connection_layout, "Username", self.username_edit)
-        self._add_field(connection_layout, "Password", self.password_edit)
+        self.server_field = self._add_field(connection_layout, "Server", self.server_edit)
+        self.username_field = self._add_field(connection_layout, "Username", self.username_edit)
+        self.password_field = self._add_field(connection_layout, "Password", self.password_edit)
+
+        # Reset the server URL to its default — only shown in the settings view.
+        self.default_button = QPushButton("Default")
+        self.default_button.setObjectName("secondaryButton")
+        self.default_button.setIcon(
+            self._icon("/mActionRefresh.svg", QStyle.SP_DialogResetButton)
+        )
+        self.default_button.setToolTip("Reset the server URL to its default.")
+        self.default_button.clicked.connect(self._reset_settings_to_default)
+        connection_layout.addWidget(self.default_button)
+
         self.connect_button = QPushButton("Connect")
         self.connect_button.setObjectName("primaryButton")
         self.connect_button.setIcon(self._icon("/mActionConnect.svg", QStyle.SP_DialogApplyButton))
         self.connect_button.clicked.connect(self.connect_server)
         connection_layout.addSpacing(self._action_gap())
         connection_layout.addWidget(self.connect_button)
+        # Start in the sign-in view with the server settings tucked away.
+        self._toggle_login_settings(False)
         self.google_button = QPushButton("Continue with Google")
         self.google_button.setObjectName("googleButton")
         self.google_button.setEnabled(False)
@@ -265,6 +300,16 @@ class GisSyncDock(QDockWidget):
             self.create_dataset_combo.addItem(label, dataset_id)
         self.create_dataset_combo.currentIndexChanged.connect(self._create_dataset_changed)
         self._add_field(create_layout, "Dataset", self.create_dataset_combo)
+        # Land Use & Zoning plan picker (FLUP / CLUP / Zoning Ordinance): shown
+        # only for clup so a new layer is saved under the right plan type.
+        self.create_plan_combo = QComboBox()
+        self.create_plan_combo.setToolTip(
+            "Which Land Use & Zoning plan this new layer belongs to"
+        )
+        self.create_plan_field = self._add_field(
+            create_layout, "Plan", self.create_plan_combo
+        )
+        self.create_plan_field.hide()
         self.year_spin = QSpinBox()
         self.year_spin.setRange(1900, 2200)
         self.year_spin.setValue(QDate.currentDate().year())
@@ -422,6 +467,28 @@ class GisSyncDock(QDockWidget):
         layout.addWidget(group)
         return group
 
+    def _toggle_login_settings(self, show_settings):
+        """Flip the login card between the sign-in view and server settings.
+
+        The gear shows the server URL + Default reset; toggling it off returns
+        to the username/password/Connect sign-in view.
+        """
+        self.server_field.setVisible(show_settings)
+        self.default_button.setVisible(show_settings)
+        self.username_field.setVisible(not show_settings)
+        self.password_field.setVisible(not show_settings)
+        self.connect_button.setVisible(not show_settings)
+        self.login_section.setTitle("Server settings" if show_settings else "Sign in")
+        self.settings_button.setToolTip(
+            "Back to sign in" if show_settings else "Server settings"
+        )
+
+    def _reset_settings_to_default(self):
+        """Restore the default server URL in the field and the stored setting."""
+        self.server_edit.setText(DEFAULT_SERVER_URL)
+        QSettings().setValue("gis-sync/server-url", DEFAULT_SERVER_URL)
+        self._message("Server settings reset to default.")
+
     def _section(self, number, title, subtitle, content, expanded):
         section = QFrame()
         section.setObjectName("sectionCard")
@@ -508,6 +575,7 @@ class GisSyncDock(QDockWidget):
             )
             self.boundaries_button.setEnabled(self.boundaries_available)
             self._refresh_create_barangay()
+            self._refresh_create_plan()
             self._show_lgu_name(capabilities.get("lgu_name"))
             QSettings().setValue("gis-sync/server-url", server)
             self.password_edit.clear()
@@ -548,6 +616,7 @@ class GisSyncDock(QDockWidget):
         self.parcel_drawing_mode = PARCEL_MODE_BARANGAY
         self.parcel_barangays = []
         self.zoning_plan_types = []
+        self._refresh_create_plan()
         self.active_layer_id = None
         self.dataset_combo.clear()
         self.revision_combo.clear()
@@ -566,6 +635,8 @@ class GisSyncDock(QDockWidget):
         self._status("Not connected")
         for widget in self.authenticated_widgets:
             widget.hide()
+        # Always reappear on the sign-in view, never the server settings.
+        self.settings_button.setChecked(False)
         self.login_section.show()
 
     def _show_lgu_name(self, name):
@@ -586,17 +657,22 @@ class GisSyncDock(QDockWidget):
         self.load_button.setEnabled(bool(self.catalog))
         self._dataset_changed()
 
-    def refresh_current(self):
+    def refresh_current(self, quiet=False):
         """Header refresh: reload datasets, versions, and the save layer list.
 
         Keeps the current dataset selected when it is still available, so a staff
         member can pull in a freshly published version without reconnecting.
+
+        ``quiet`` runs the same reload without the busy bar or the "refreshed"
+        toast — used to auto-refresh right after a download or upload so the
+        freshly published version appears without clobbering the sync result.
         """
         if self.client is None:
             return
         current = self.dataset_combo.currentData()
         self.header_refresh_button.setEnabled(False)
-        self._begin_busy("Refreshing from Central Hub…")
+        if not quiet:
+            self._begin_busy("Refreshing from Central Hub…")
         try:
             advertised = self.capabilities["datasets"] if self.capabilities else None
             self.catalog = normalize_catalog(self.client.datasets(), advertised)
@@ -605,12 +681,28 @@ class GisSyncDock(QDockWidget):
             if index >= 0:
                 self.dataset_combo.setCurrentIndex(index)
             self._populate_submit_layers()
-            self._message("Datasets and versions refreshed.")
+            if not quiet:
+                self._message("Datasets and versions refreshed.")
         except (ApiError, ProtocolError) as exc:
-            self._message(str(exc), Qgis.Critical)
+            if not quiet:
+                self._message(str(exc), Qgis.Critical)
         finally:
-            self._end_busy()
+            if not quiet:
+                self._end_busy()
             self.header_refresh_button.setEnabled(self.client is not None)
+
+    def _auto_refresh(self):
+        """Reload the catalog/versions after a sync, same as the manual refresh.
+
+        Runs quietly and must never turn a successful sync into a visible error,
+        so any failure here is swallowed — the manual refresh button remains.
+        """
+        if self.client is None or not hasattr(self.client, "datasets"):
+            return
+        try:
+            self.refresh_current(quiet=True)
+        except Exception:  # noqa: BLE001 - never let auto-refresh break a sync
+            pass
 
     # Backward-compatible alias for older projects/tests.
     reload_catalog = refresh_current
@@ -796,6 +888,8 @@ class GisSyncDock(QDockWidget):
                 )
             )
             self._message("{0} loaded from Central Hub.".format(dataset.title()))
+            # Auto-refresh so any newly published versions appear right away.
+            self._auto_refresh()
         except (ApiError, ProtocolError) as exc:
             self._message(str(exc), Qgis.Critical)
         finally:
@@ -859,6 +953,29 @@ class GisSyncDock(QDockWidget):
         ))
         self.add_parcel_button.setEnabled(False)
         self._refresh_create_barangay()
+        self._refresh_create_plan()
+
+    def _refresh_create_plan(self):
+        """Show the plan picker (FLUP / CLUP / Zoning) only for the clup dataset."""
+        dataset = self.create_dataset_combo.currentData() or "parcels"
+        show = dataset == "clup" and bool(self.zoning_plan_types)
+        if show:
+            current = self.create_plan_combo.currentData()
+            self.create_plan_combo.blockSignals(True)
+            self.create_plan_combo.clear()
+            for plan_id, label in self.zoning_plan_types:
+                self.create_plan_combo.addItem(label, plan_id)
+            index = self.create_plan_combo.findData(current)
+            if index >= 0:
+                self.create_plan_combo.setCurrentIndex(index)
+            self.create_plan_combo.blockSignals(False)
+        self.create_plan_field.setVisible(show)
+
+    def _create_plan_type(self):
+        """The selected plan type on Create New, or None when not applicable."""
+        if self.create_dataset_combo.currentData() == "clup" and self.zoning_plan_types:
+            return self.create_plan_combo.currentData()
+        return None
 
     def _refresh_create_barangay(self):
         """Show the barangay picker only for parcels in barangay mode."""
@@ -891,7 +1008,10 @@ class GisSyncDock(QDockWidget):
             and self.parcel_barangays
         ):
             barangay = self.create_barangay_combo.currentData()
-        layer = create_empty_dataset_layer(dataset, year=year, barangay=barangay)
+        plan_type = self._create_plan_type()
+        layer = create_empty_dataset_layer(
+            dataset, year=year, barangay=barangay, plan_type=plan_type
+        )
         self.active_layer_id = layer.id()
         self._activate_layer(layer)
         layer.startEditing()
@@ -1041,9 +1161,13 @@ class GisSyncDock(QDockWidget):
         # Carry the Create New year (stored on the layer) so the server records
         # the version under the chosen year, not the latest one.
         year = layer.customProperty("gis-sync/year")
+        # Carry the Land Use & Zoning plan type (FLUP / CLUP / Zoning) stored when
+        # the layer was downloaded, so a Forest Land Use edit saves back as FLUP
+        # instead of collapsing into CLUP.
+        plan_type = layer.customProperty("gis-sync/plan_type")
         return build_submission(
             dataset, base_revision, raw_features, barangay=barangay, year=year,
-            city_mode=city_mode,
+            city_mode=city_mode, plan_type=plan_type,
         )
 
     def _store_baseline_fingerprint(self, layer, dataset):
@@ -1124,6 +1248,8 @@ class GisSyncDock(QDockWidget):
                 "{0} · {1} change(s)".format(message, accepted or count)
             )
             self._message(message)
+            # Auto-refresh so the just-published version appears, same as manual.
+            self._auto_refresh()
         except (ApiError, ProtocolError) as exc:
             self._message(str(exc), Qgis.Critical)
         finally:
@@ -1179,6 +1305,8 @@ class GisSyncDock(QDockWidget):
                 "{0} · {1} feature(s)".format(message, accepted or count)
             )
             self._message(message)
+            # Auto-refresh so the just-published version appears, same as manual.
+            self._auto_refresh()
         except (ApiError, ProtocolError) as exc:
             self._message(str(exc), Qgis.Critical)
         finally:

@@ -141,8 +141,13 @@ def _label_boundary(layer):
     layer.setLabelsEnabled(True)
 
 
-def create_empty_dataset_layer(dataset, name=None, year=None, barangay=None):
-    """Create an editable layer with the dataset contract's geometry and columns."""
+def create_empty_dataset_layer(dataset, name=None, year=None, barangay=None,
+                               plan_type=None):
+    """Create an editable layer with the dataset contract's geometry and columns.
+
+    ``plan_type`` (FLUP / CLUP / Zoning) is stamped for the ``clup`` dataset so a
+    new-from-scratch Forest Land Use layer saves back as FLUP, not CLUP.
+    """
     collection = {"type": "FeatureCollection", "features": [{
         "type": "Feature", "geometry": None,
         "properties": dict((field[0], None) for field in dataset_fields(dataset)),
@@ -172,6 +177,9 @@ def create_empty_dataset_layer(dataset, name=None, year=None, barangay=None):
                 barangay_index, QgsDefaultValue("'{0}'".format(barangay.replace("'", "''")))
             )
         layer.setCustomProperty("gis-sync/barangay", barangay)
+    if dataset == "clup" and plan_type:
+        # Remember which Land Use & Zoning layer this is (FLUP / CLUP / Zoning).
+        layer.setCustomProperty("gis-sync/plan_type", plan_type)
     return layer
 
 

@@ -185,6 +185,39 @@ class PluginLifecycleTest(unittest.TestCase):
         dock.cleanup()
         dock.deleteLater()
 
+    def test_server_url_lives_behind_a_settings_toggle(self):
+        from gis_sync.core.protocol import DEFAULT_SERVER_URL
+
+        dock = GisSyncDock(self.iface)
+        # Default sign-in view: username/password shown, server tucked away.
+        self.assertFalse(dock.settings_button.isChecked())
+        self.assertTrue(dock.server_field.isHidden())
+        self.assertTrue(dock.default_button.isHidden())
+        self.assertFalse(dock.username_field.isHidden())
+        self.assertFalse(dock.connect_button.isHidden())
+        self.assertEqual("Sign in", dock.login_section.title())
+
+        # Gear flips to the settings view: server + Default reset, no sign-in.
+        dock.settings_button.setChecked(True)
+        self.assertFalse(dock.server_field.isHidden())
+        self.assertFalse(dock.default_button.isHidden())
+        self.assertTrue(dock.username_field.isHidden())
+        self.assertTrue(dock.connect_button.isHidden())
+        self.assertEqual("Server settings", dock.login_section.title())
+
+        # Default restores the baked-in server URL.
+        dock.server_edit.setText("http://changed.example:9000/")
+        dock._reset_settings_to_default()
+        self.assertEqual(DEFAULT_SERVER_URL, dock.server_edit.text())
+
+        # Toggling the gear off returns to the sign-in view.
+        dock.settings_button.setChecked(False)
+        self.assertTrue(dock.server_field.isHidden())
+        self.assertFalse(dock.username_field.isHidden())
+        self.assertEqual("Sign in", dock.login_section.title())
+        dock.cleanup()
+        dock.deleteLater()
+
     def test_submit_button_gated_by_capability(self):
         dock = GisSyncDock(self.iface)
         collection = {

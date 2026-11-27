@@ -60,6 +60,23 @@ def _parcel_feature(parcel_id="PARCEL-1", **overrides):
     }
 
 
+def _clup_feature(zone_id="ZONE-1", **overrides):
+    properties = {
+        "zone_id": zone_id,
+        "zone_name": "Protection Forest",
+        "classification": "Protection Forest",
+        "zone_code": "PF-1",
+        "year": 2027,
+    }
+    properties.update(overrides)
+    return {
+        "type": "Feature",
+        "geometry": {"type": "Polygon", "coordinates": [[[125, 7], [125, 7.1],
+                                                          [125.1, 7.1], [125, 7]]]},
+        "properties": properties,
+    }
+
+
 class ProtocolTest(unittest.TestCase):
     def test_server_url_allows_https_and_local_development_only(self):
         self.assertTrue(is_allowed_server_url("https://central-hub.example"))
@@ -218,6 +235,25 @@ class SubmissionProtocolTest(unittest.TestCase):
         self.assertEqual("buildings:current", payload["base_revision"])
         self.assertEqual("field fix", payload["note"])
         self.assertEqual(2, len(payload["features"]["features"]))
+
+    def test_build_submission_sends_the_clup_plan_type(self):
+        payload = build_submission(
+            "clup", "clup:current", [_clup_feature("Z-1")], plan_type="flup",
+        )
+        self.assertEqual("flup", payload["plan_type"])
+
+    def test_build_submission_omits_plan_type_when_absent(self):
+        payload = build_submission(
+            "clup", "clup:current", [_clup_feature("Z-1")],
+        )
+        self.assertNotIn("plan_type", payload)
+
+    def test_build_submission_ignores_plan_type_for_non_clup(self):
+        payload = build_submission(
+            "buildings", "buildings:current", [_building_feature("A")],
+            plan_type="flup",
+        )
+        self.assertNotIn("plan_type", payload)
 
     def test_build_submission_rejects_empty_batch(self):
         with self.assertRaises(ProtocolError):
