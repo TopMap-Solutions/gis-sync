@@ -15,6 +15,7 @@ from gis_sync.core.protocol import (
     is_allowed_server_url,
     merge_feature_pages,
     normalize_catalog,
+    published_version_history,
     submission_datasets,
     submission_revision,
     summarize_submission_result,
@@ -146,6 +147,22 @@ class ProtocolTest(unittest.TestCase):
             ["parcels"],
         )
         self.assertEqual(["parcels"], [row["id"] for row in rows])
+
+    def test_published_version_history_keeps_old_and_excludes_working(self):
+        rows = published_version_history([
+            {"year": 2025, "version": 1, "published": False,
+             "revision": "clup:2025:1"},
+            {"year": 2019, "version": 6, "published": True,
+             "revision": "clup:2019:6"},
+            {"year": 2019, "version": 5, "published": False,
+             "revision": "clup:2019:5"},
+            {"year": 2019, "version": 1, "published": False,
+             "revision": "clup:2019:1"},
+        ])
+        self.assertEqual(
+            ["clup:2019:6", "clup:2019:5", "clup:2019:1"],
+            [row["revision"] for row in rows],
+        )
 
     def test_current_central_hub_read_only_capabilities(self):
         capabilities = validate_capabilities({

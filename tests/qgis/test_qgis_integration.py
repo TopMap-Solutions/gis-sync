@@ -877,6 +877,8 @@ class PluginLifecycleTest(unittest.TestCase):
                      "revision": "hazards:2027:1"},
                     {"year": 2026, "version": 2, "published": True,
                      "revision": "hazards:2026:2"},
+                    {"year": 2026, "version": 1, "published": False,
+                     "revision": "hazards:2026:1"},
                 ]}
 
         dock.client = _VersionClient()
@@ -885,9 +887,15 @@ class PluginLifecycleTest(unittest.TestCase):
             dock.dataset_combo.findData("hazards")
         )
 
-        self.assertEqual(1, len(dock._versions))
+        self.assertEqual(2, len(dock._versions))
         self.assertEqual("hazards:2026:2", dock.revision_combo.currentData())
         self.assertEqual("2026 — Version 2 (current)", dock.revision_combo.currentText())
+        self.assertEqual(2, dock.revision_combo.count())
+        self.assertEqual("2026 — Version 1", dock.revision_combo.itemText(1))
+
+        dock.year_combo.setCurrentIndex(dock.year_combo.findData(2026))
+        self.assertEqual("Version 2 (current)", dock.revision_combo.itemText(0))
+        self.assertEqual("Version 1", dock.revision_combo.itemText(1))
 
         dock.client = None
         dock.cleanup()

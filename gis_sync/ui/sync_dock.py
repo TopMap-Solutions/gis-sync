@@ -65,6 +65,7 @@ from ..core.protocol import (
     PARCEL_MODE_CITY,
     parcel_barangays,
     parcel_drawing_mode,
+    published_version_history,
     validate_capabilities,
     zoning_plan_types,
 )
@@ -854,16 +855,11 @@ class GisSyncDock(QDockWidget):
                 )
                 rows = payload.get("versions") if isinstance(payload, dict) else None
                 if isinstance(rows, list):
-                    # This plugin loads published Central Hub data.  The versions
-                    # endpoint also includes working/unpublished versions, which
-                    # the web maps deliberately do not render.  Keeping those in
-                    # the picker made "Latest published" select a newer empty
-                    # working version for datasets such as hazards and business
-                    # permits, even though their published web layers had data.
-                    self._versions = [
-                        r for r in rows
-                        if isinstance(r, dict) and r.get("published") is True
-                    ]
+                    # Keep superseded published history through the live
+                    # revision, but exclude newer working versions. Central Hub
+                    # marks only the live row as ``published=true``; older rows
+                    # remain valid history even when that flag becomes false.
+                    self._versions = published_version_history(rows)
             except Exception:  # optional enhancement; never block Download
                 self._versions = []
         # A selected barangay or plan (FLUP/CLUP/Zoning) with no versions has
@@ -918,6 +914,15 @@ class GisSyncDock(QDockWidget):
                     ),
                     latest.get("revision"),
                 )
+                for row in self._versions:
+                    if row.get("revision") == latest.get("revision"):
+                        continue
+                    self.revision_combo.addItem(
+                        "{0} — Version {1}".format(
+                            row.get("year"), row.get("version")
+                        ),
+                        row.get("revision"),
+                    )
                 return
             revision = item.get("current_revision") if item else None
             label = "Current version"
@@ -926,11 +931,14 @@ class GisSyncDock(QDockWidget):
                 label = "{0} — Version {1} (current)".format(parts[1], parts[2])
             self.revision_combo.addItem(label, revision or "current")
             return
+        latest = self._latest_version_row()
         for row in self._versions:
             if row.get("year") != year:
                 continue
             label = "Version {0}{1}".format(
-                row.get("version"), " (current)" if row.get("published") else ""
+                row.get("version"),
+                " (current)" if latest and row.get("revision") == latest.get("revision")
+                else "",
             )
             self.revision_combo.addItem(label, row.get("revision"))
 

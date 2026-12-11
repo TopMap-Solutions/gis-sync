@@ -317,6 +317,37 @@ def normalize_catalog(payload, advertised_datasets=None):
     return normalized
 
 
+def published_version_history(rows):
+    """Return the current published revision and its published history.
+
+    Central Hub marks the live revision with ``published=true``. Older rows can
+    carry ``published=false`` after they are superseded, even though they remain
+    valid historical publications. Rows newer than the live revision are
+    working versions and must not be exposed by the desktop client.
+    """
+    if not isinstance(rows, list):
+        return []
+    valid = [
+        row for row in rows
+        if isinstance(row, dict)
+        and row.get("year") is not None
+        and row.get("version") is not None
+        and row.get("revision")
+    ]
+    current = [row for row in valid if row.get("published") is True]
+    if not current:
+        return []
+    ceiling = max(current, key=lambda row: (row["year"], row["version"]))
+    ceiling_key = (ceiling["year"], ceiling["version"])
+    history = [
+        row for row in valid
+        if (row["year"], row["version"]) <= ceiling_key
+    ]
+    return sorted(
+        history, key=lambda row: (row["year"], row["version"]), reverse=True
+    )
+
+
 def feature_page(payload):
     if not isinstance(payload, dict) or payload.get("type") != "FeatureCollection":
         raise ProtocolError("Central Hub returned invalid GeoJSON.")
