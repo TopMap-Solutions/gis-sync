@@ -9,6 +9,7 @@ from qgis.PyQt.QtWidgets import QMainWindow, QMessageBox, QTabWidget
 from qgis.core import (
     QgsApplication,
     QgsFeature,
+    QgsFieldConstraints,
     QgsGeometry,
     QgsPointXY,
     QgsProject,
@@ -22,6 +23,7 @@ from gis_sync.adapters.layer_loader import (
     load_feature_collection,
 )
 from gis_sync.plugin import GisSyncPlugin
+from gis_sync.core.protocol import field_options
 from gis_sync.ui.sync_dock import GisSyncDock
 
 
@@ -114,6 +116,195 @@ class LayerLoaderTest(unittest.TestCase):
         self.assertEqual("Parcel ID *", layer.attributeAlias(parcel_index))
         self.assertEqual("parcels", layer.customProperty("gis-sync/dataset"))
 
+    def test_clup_layer_auto_defaults_zone_id_and_plan_year(self):
+        from gis_sync.adapters.layer_loader import apply_edit_defaults
+
+        layer = create_empty_dataset_layer("clup")
+        apply_edit_defaults(layer, "clup", year=2019)
+        zone_index = layer.fields().indexFromName("zone_id")
+        year_index = layer.fields().indexFromName("year")
+        # Plan Year defaults to the version year; Zone ID auto-generates so the
+        # required unique id is never left NULL on a drawn feature.
+        self.assertEqual("2019", layer.defaultValueDefinition(year_index).expression())
+        zone_expression = layer.defaultValueDefinition(zone_index).expression()
+        self.assertIn("'ZN-'", zone_expression)
+        self.assertTrue(zone_expression)
+
+    def test_clup_colors_round_trip_from_classification(self):
+        from gis_sync.adapters.layer_loader import apply_classification_colors
+
+        collection = {
+            "type": "FeatureCollection",
+            "features": [{
+                "type": "Feature",
+                "properties": {
+                    "zone_id": "Z-1", "zone_name": "Prod", "year": 2027,
+                    "classification": "Production Forest",
+                    "classification_color": "#388E3C",
+                },
+                "geometry": {"type": "Polygon", "coordinates": [
+                    [[125, 7], [125, 7.1], [125.1, 7.1], [125, 7]]]},
+            }],
+        }
+        layer = load_feature_collection(
+            "Central Hub · CLUP", collection, dataset="clup",
+        )
+        layer.setCustomProperty("gis-sync/dataset", "clup")
+        apply_classification_colors(layer, "clup")
+        # QGIS now draws zones categorized by classification with the CH color.
+        renderer = layer.renderer()
+        self.assertEqual("classification", renderer.classAttribute())
+        # On save, that color is stamped back onto the feature for the server.
+        features = collect_features(layer)
+        self.assertEqual(
+            "#388e3c", features[0]["properties"]["classification_color"].lower()
+        )
+
+    def test_hazard_colors_round_trip_from_hazard_type(self):
+        from gis_sync.adapters.layer_loader import apply_classification_colors
+
+        collection = {
+            "type": "FeatureCollection",
+            "features": [{
+                "type": "Feature",
+                "properties": {
+                    "hazard_id": "H-1", "hazard_type": "Flood", "year": 2026,
+                    "classification_color": "#1565C0",
+                },
+                "geometry": {"type": "Polygon", "coordinates": [
+                    [[125, 7], [125, 7.1], [125.1, 7.1], [125, 7]]]},
+            }],
+        }
+        layer = load_feature_collection(
+            "Central Hub · HAZARDS", collection, dataset="hazards",
+        )
+        layer.setCustomProperty("gis-sync/dataset", "hazards")
+        apply_classification_colors(layer, "hazards")
+        self.assertEqual("hazard_type", layer.renderer().classAttribute())
+        features = collect_features(layer)
+        self.assertEqual(
+            "#1565c0", features[0]["properties"]["classification_color"].lower()
+        )
+
+    def test_parcels_use_dual_outline_and_zoomed_pin_labels(self):
+        from gis_sync.adapters.layer_loader import (
+            apply_classification_colors,
+            apply_parcel_pin_labels,
+        )
+
+        collection = {
+            "type": "FeatureCollection",
+            "features": [{
+                "type": "Feature",
+                "properties": {
+                    "parcel_id": "P-1", "owner_name": "LGU", "barangay_name": "Brgy",
+                    "year": 2026, "land_class": "Residential", "pin_id": "PIN-42",
+                    "classification_color": "#2563EB",
+                },
+                "geometry": {"type": "Polygon", "coordinates": [
+                    [[125, 7], [125, 7.1], [125.1, 7.1], [125, 7]]]},
+            }],
+        }
+        layer = load_feature_collection(
+            "Central Hub · PARCELS", collection, dataset="parcels",
+        )
+        layer.setCustomProperty("gis-sync/dataset", "parcels")
+        apply_classification_colors(layer, "parcels")
+        apply_parcel_pin_labels(layer)
+        self.assertTrue(layer.labelsEnabled())
+        settings = layer.labeling().settings()
+        self.assertTrue(settings.scaleVisibility)
+        self.assertEqual(5000, settings.maximumScale)
+        self.assertTrue(settings.fitInPolygonOnly)
+        self.assertTrue(settings.centroidInside)
+        self.assertFalse(settings.displayAll)
+        # Rendering is a black outer casing plus orange inner boundary.
+        self.assertEqual(2, layer.renderer().symbol().symbolLayerCount())
+        # The original database classification color remains data, rather than
+        # being overwritten by the uniform orange display outline on save.
+        features = collect_features(layer)
+        self.assertEqual(
+            "#2563eb", features[0]["properties"]["classification_color"].lower()
+        )
+
+    def test_business_layer_uses_per_category_pin_markers(self):
+        from gis_sync.adapters.layer_loader import apply_business_markers
+        from gis_sync.core.protocol import business_categories
+
+        layer = create_empty_dataset_layer("business_permits")
+        apply_business_markers(layer)
+        renderer = layer.renderer()
+        self.assertEqual("category", renderer.classAttribute())
+        values = {category.value() for category in renderer.categories()}
+        # Every business category has a bundled marker.
+        self.assertEqual(set(business_categories()), values)
+        self.assertEqual(18, len(values))
+
+    def test_business_category_uses_central_hub_value_map(self):
+        layer = create_empty_dataset_layer(
+            "business_permits", choices=field_options({}, "business_permits")
+        )
+        index = layer.fields().indexFromName("category")
+        setup = layer.editorWidgetSetup(index)
+        self.assertEqual("ValueMap", setup.type())
+        self.assertEqual("cafe", setup.config()["Cafe or coffee shop"])
+
+    def test_new_business_hides_generated_identity_and_defaults_dropdowns(self):
+        layer = create_empty_dataset_layer("business_permits")
+        account = layer.fields().indexFromName("account_number")
+        self.assertEqual("Hidden", layer.editorWidgetSetup(account).type())
+        self.assertIn("'BUS-'", layer.defaultValueDefinition(account).expression())
+        for name, expected in (
+            ("ownership_type", "'sole'"), ("office_type", "'main'"),
+            ("status", "'active'"), ("category", "'other'"),
+        ):
+            index = layer.fields().indexFromName(name)
+            self.assertEqual("ValueMap", layer.editorWidgetSetup(index).type())
+            self.assertEqual(expected, layer.defaultValueDefinition(index).expression())
+
+    def test_loaded_business_append_hides_server_fields_and_keeps_defaults(self):
+        collection = {
+            "type": "FeatureCollection",
+            "features": [{
+                "type": "Feature",
+                "geometry": {"type": "Point", "coordinates": [125, 7]},
+                "properties": {
+                    "account_number": "ACC-1",
+                    "registered_name": "Existing Business",
+                    "barangay_name": "Alpha",
+                    "address_line": "Test Street",
+                    "category": "retail",
+                    "id": "business-1",
+                    "location_verified": True,
+                    "name": "Existing Business",
+                },
+            }],
+        }
+        layer = load_feature_collection(
+            "Central Hub businesses", collection, dataset="business_permits"
+        )
+        for name in ("id", "location_verified", "name"):
+            index = layer.fields().indexFromName(name)
+            self.assertEqual("Hidden", layer.editorWidgetSetup(index).type())
+        category = layer.fields().indexFromName("category")
+        self.assertEqual("ValueMap", layer.editorWidgetSetup(category).type())
+        self.assertEqual("'other'", layer.defaultValueDefinition(category).expression())
+        registered = layer.fields().indexFromName("registered_name")
+        self.assertFalse(
+            layer.fieldConstraints(registered)
+            & QgsFieldConstraints.ConstraintNotNull
+        )
+
+    def test_internal_dataset_ids_are_generated_and_hidden(self):
+        for dataset, field in (
+            ("buildings", "building_id"), ("clup", "zone_id"),
+            ("hazards", "hazard_id"),
+        ):
+            layer = create_empty_dataset_layer(dataset)
+            index = layer.fields().indexFromName(field)
+            self.assertEqual("Hidden", layer.editorWidgetSetup(index).type())
+            self.assertTrue(layer.defaultValueDefinition(index).expression())
+
 
 class FeatureExtractionTest(unittest.TestCase):
     def tearDown(self):
@@ -167,7 +358,7 @@ class PluginLifecycleTest(unittest.TestCase):
         self.assertEqual("Log out", dock.disconnect_button.text())
         # Progress is reported through the QGIS message bar, not a status widget.
         self.assertFalse(hasattr(dock, "status_label"))
-        self.assertEqual("Upload", dock.submit_button.text())
+        self.assertEqual("Save", dock.submit_button.text())
         # Refresh is a single header icon, not per-tab buttons.
         self.assertFalse(hasattr(dock, "refresh_layers_button"))
         self.assertFalse(hasattr(dock, "reload_catalog_button"))
@@ -176,12 +367,13 @@ class PluginLifecycleTest(unittest.TestCase):
         self.assertFalse(hasattr(dock, "new_count_label"))
         self.assertEqual("", dock.styleSheet())
         dock._show_lgu_name("Municipality of Example")
+        self.assertEqual("GIS Sync — v0.5.0", dock.product_label.text())
         self.assertEqual(
-            "CENTRAL HUB GIS SYNC · Municipality of Example",
-            dock.product_label.text(),
+            "TopMap Solutions · Municipality of Example",
+            dock.vendor_label.text(),
         )
         dock._show_lgu_name(None)
-        self.assertEqual("CENTRAL HUB GIS SYNC", dock.product_label.text())
+        self.assertEqual("TopMap Solutions", dock.vendor_label.text())
         dock.cleanup()
         dock.deleteLater()
 
@@ -191,6 +383,7 @@ class PluginLifecycleTest(unittest.TestCase):
         dock = GisSyncDock(self.iface)
         # Default sign-in view: username/password shown, server tucked away.
         self.assertFalse(dock.settings_button.isChecked())
+        self.assertEqual("Connection settings", dock.settings_button.text())
         self.assertTrue(dock.server_field.isHidden())
         self.assertTrue(dock.default_button.isHidden())
         self.assertFalse(dock.username_field.isHidden())
@@ -204,6 +397,7 @@ class PluginLifecycleTest(unittest.TestCase):
         self.assertTrue(dock.username_field.isHidden())
         self.assertTrue(dock.connect_button.isHidden())
         self.assertEqual("Server settings", dock.login_section.title())
+        self.assertEqual("Back to sign in", dock.settings_button.text())
 
         # Default restores the baked-in server URL.
         dock.server_edit.setText("http://changed.example:9000/")
@@ -569,17 +763,34 @@ class PluginLifecycleTest(unittest.TestCase):
         dock = GisSyncDock(self.iface)
         dock.catalog = [{"id": "parcels", "name": "Parcels", "current_revision": "parcels:2025:1"}]
         dock.parcel_barangays = ["Alpha", "Beta"]
-        # Barangay mode: the Download barangay picker shows and is filled.
+        # Barangay mode: choose between the combined layer and one barangay.
         dock.parcel_drawing_mode = "barangay"
+        dock.client = object()
         dock._populate_catalog()
+        self.assertFalse(dock.download_parcel_scope_field.isHidden())
+        self.assertTrue(dock.download_barangay_field.isHidden())
+        self.assertTrue(dock.download_year_field.isHidden())
+        self.assertTrue(dock.download_revision_field.isHidden())
+        self.assertIsNone(dock._download_barangay())
+        self.assertEqual("current", dock.revision_combo.currentData())
+        self.assertEqual(
+            "Current published per barangay", dock.revision_combo.currentText()
+        )
+        dock.download_parcel_scope_combo.setCurrentIndex(
+            dock.download_parcel_scope_combo.findData("barangay")
+        )
         self.assertFalse(dock.download_barangay_field.isHidden())
+        self.assertFalse(dock.download_year_field.isHidden())
+        self.assertFalse(dock.download_revision_field.isHidden())
         self.assertEqual(2, dock.download_barangay_combo.count())
         self.assertEqual("Alpha", dock._download_barangay())
         # City mode hides it.
         dock.parcel_drawing_mode = "city"
         dock._refresh_download_barangay("parcels")
+        self.assertTrue(dock.download_parcel_scope_field.isHidden())
         self.assertTrue(dock.download_barangay_field.isHidden())
         self.assertIsNone(dock._download_barangay())
+        dock.client = None
         dock.cleanup()
         dock.deleteLater()
         QgsProject.instance().clear()
@@ -596,9 +807,88 @@ class PluginLifecycleTest(unittest.TestCase):
 
         dock.client = _EmptyClient()
         dock._populate_catalog()
+        dock.download_parcel_scope_combo.setCurrentIndex(
+            dock.download_parcel_scope_combo.findData("barangay")
+        )
         self.assertFalse(dock._download_has_data)
         self.assertEqual("No data", dock.revision_combo.currentText())
         self.assertFalse(dock.load_button.isEnabled())
+        dock.client = None
+        dock.cleanup()
+        dock.deleteLater()
+        QgsProject.instance().clear()
+
+    def test_download_blocks_load_for_plan_with_no_versions(self):
+        dock = GisSyncDock(self.iface)
+        dock.catalog = [
+            {"id": "clup", "name": "Land Use & Zoning", "current_revision": "clup:2019:6"},
+        ]
+        dock.zoning_plan_types = [
+            ("flup", "Forest Land Use Plan"),
+            ("clup", "Comprehensive Land Use Plan"),
+        ]
+
+        class _PlanClient:
+            def versions(self, dataset, barangay=None, plan_type=None):
+                # Forest Land Use has no published versions; CLUP has one.
+                if plan_type == "flup":
+                    return {"versions": []}
+                return {"versions": [
+                    {"year": 2019, "version": 6, "published": True,
+                     "revision": "clup:2019:6"},
+                ]}
+
+        dock.client = _PlanClient()
+        dock._populate_catalog()
+        dock.dataset_combo.setCurrentIndex(dock.dataset_combo.findData("clup"))
+
+        # FLUP: no versions -> No data, Load blocked, no fabricated current_revision.
+        dock.download_plan_combo.setCurrentIndex(
+            dock.download_plan_combo.findData("flup")
+        )
+        self.assertFalse(dock._download_has_data)
+        self.assertEqual("No data", dock.revision_combo.currentText())
+        self.assertFalse(dock.load_button.isEnabled())
+
+        # CLUP: one version -> "Latest published" shows the real year and version.
+        dock.download_plan_combo.setCurrentIndex(
+            dock.download_plan_combo.findData("clup")
+        )
+        self.assertTrue(dock._download_has_data)
+        self.assertEqual("2019 — Version 6 (current)", dock.revision_combo.currentText())
+        self.assertTrue(dock.load_button.isEnabled())
+
+        dock.client = None
+        dock.cleanup()
+        dock.deleteLater()
+        QgsProject.instance().clear()
+
+    def test_download_ignores_unpublished_versions_for_live_datasets(self):
+        dock = GisSyncDock(self.iface)
+        dock.catalog = [{
+            "id": "hazards", "name": "Hazards",
+            "current_revision": "hazards:2026:2",
+        }]
+
+        class _VersionClient:
+            def versions(self, dataset, barangay=None, plan_type=None):
+                return {"versions": [
+                    {"year": 2027, "version": 1, "published": False,
+                     "revision": "hazards:2027:1"},
+                    {"year": 2026, "version": 2, "published": True,
+                     "revision": "hazards:2026:2"},
+                ]}
+
+        dock.client = _VersionClient()
+        dock._populate_catalog()
+        dock.dataset_combo.setCurrentIndex(
+            dock.dataset_combo.findData("hazards")
+        )
+
+        self.assertEqual(1, len(dock._versions))
+        self.assertEqual("hazards:2026:2", dock.revision_combo.currentData())
+        self.assertEqual("2026 — Version 2 (current)", dock.revision_combo.currentText())
+
         dock.client = None
         dock.cleanup()
         dock.deleteLater()
@@ -618,6 +908,8 @@ class PluginLifecycleTest(unittest.TestCase):
         dock.create_entry_layer()
         layer = QgsProject.instance().mapLayer(dock.active_layer_id)
         self.assertEqual("Beta", layer.customProperty("gis-sync/barangay"))
+        dock._populate_submit_layers()
+        self.assertEqual("Beta", dock.submit_barangay_combo.currentData())
         dock.cleanup()
         dock.deleteLater()
         QgsProject.instance().clear()

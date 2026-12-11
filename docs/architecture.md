@@ -1,7 +1,7 @@
 # Architecture
 
 GIS Sync is a small QGIS client for Central Hub. It downloads published data
-and, when the server allows it, sends edited data back as a draft for review.
+and, when the server allows it, sends edited data back as the next version.
 It never connects directly to PostGIS or Django.
 
 ## Data flow
@@ -11,11 +11,11 @@ QGIS dock
   -> plugin rules and data checks
   -> QGIS network manager
   -> Central Hub API v1
-  -> published data or a saved draft
+  -> published data or a newly published version
 ```
 
 Central Hub remains responsible for sign-in, access rules, final validation,
-version numbers, review, and publication.
+version numbers, validation, and publication.
 
 ## Code layout
 
@@ -64,8 +64,8 @@ plugin then:
 5. asks the user to confirm; and
 6. sends the data to `POST /api/v1/datasets/<id>/submissions/`.
 
-Central Hub stores the result as a draft. The plugin cannot publish it or write
-directly to the database.
+Central Hub validates the result and publishes it as N+1. The plugin never
+writes directly to the database or performs publication itself.
 
 In the API, this feature is named `versioned-draft`, and the source version is
 still carried in the `base_revision` field. Those names are kept in code for

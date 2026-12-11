@@ -8,7 +8,10 @@ from gis_sync.core.protocol import (
     build_submission,
     diff_change_count,
     features_fingerprint,
+    field_options,
+    identifier_default_expression,
     identity_field,
+    revision_year,
     is_allowed_server_url,
     merge_feature_pages,
     normalize_catalog,
@@ -77,6 +80,26 @@ def _clup_feature(zone_id="ZONE-1", **overrides):
     }
 
 
+def _business_feature(**overrides):
+    properties = {
+        "account_number": "BUS-1",
+        "registered_name": "Synthetic Business",
+        "barangay_name": "Synthetic Barangay",
+        "address_line": "1 Test Street",
+        "ownership_type": "sole",
+        "office_type": "main",
+        "status": "active",
+        "category": "cafe",
+        "year_started": 2020,
+    }
+    properties.update(overrides)
+    return {
+        "type": "Feature",
+        "geometry": {"type": "Point", "coordinates": [125, 7]},
+        "properties": properties,
+    }
+
+
 class ProtocolTest(unittest.TestCase):
     def test_server_url_allows_https_and_local_development_only(self):
         self.assertTrue(is_allowed_server_url("https://central-hub.example"))
@@ -100,6 +123,14 @@ class ProtocolTest(unittest.TestCase):
                 "authentication": "bearer-jwt",
                 "datasets": [],
             })
+
+    def test_field_options_use_server_values_with_v1_fallbacks(self):
+        fallback = field_options({}, "business_permits")
+        self.assertIn(("cafe", "Cafe or coffee shop"), fallback["category"])
+        advertised = field_options({"field_options": {"business_permits": {
+            "category": [{"value": "custom", "label": "Custom category"}],
+        }}}, "business_permits")
+        self.assertEqual((("custom", "Custom category"),), advertised["category"])
 
     def test_catalog_normalizes_current_revision(self):
         rows = normalize_catalog({"datasets": [{"id": "buildings", "feature_count": 4}]})
@@ -179,7 +210,8 @@ class SubmissionProtocolTest(unittest.TestCase):
 
     def test_parcel_submission_keeps_ready_columns_and_strips_lineage(self):
         payload = build_submission(
-            "parcels", "parcels:12", [_parcel_feature()], barangay="Apokon"
+            "parcels", "parcels:12",
+            [_parcel_feature(barangay_name="Apokon")], barangay="Apokon"
         )
         properties = payload["features"]["features"][0]["properties"]
         self.assertEqual("PARCEL-1", properties["parcel_id"])
@@ -190,6 +222,25 @@ class SubmissionProtocolTest(unittest.TestCase):
     def test_parcel_submission_requires_a_barangay(self):
         with self.assertRaises(ProtocolError):
             build_submission("parcels", "current", [_parcel_feature()])
+
+    def test_parcel_submission_rejects_features_from_another_barangay(self):
+        with self.assertRaisesRegex(ProtocolError, "Every parcel"):
+            build_submission(
+                "parcels", "current", [_parcel_feature(barangay_name="Beta")],
+                barangay="Alpha",
+            )
+
+    def test_business_permit_codes_and_lifecycle_years_are_validated(self):
+        clean = validate_feature(
+            "business_permits", _business_feature(year_started="2020", year_ended="2025")
+        )
+        self.assertEqual(2020, clean["properties"]["year_started"])
+        with self.assertRaises(ProtocolError):
+            validate_feature("business_permits", _business_feature(category="made-up"))
+        with self.assertRaises(ProtocolError):
+            validate_feature(
+                "business_permits", _business_feature(year_started=2025, year_ended=2020)
+            )
 
     def test_parcel_submission_validates_identity_and_values(self):
         with self.assertRaises(ProtocolError):
@@ -378,6 +429,39 @@ class SubmissionProtocolTest(unittest.TestCase):
         self.assertEqual("building_id", identity_field("buildings"))
         self.assertEqual("parcel_id", identity_field("parcels"))
         self.assertIsNone(identity_field("nope"))
+
+    def test_colored_datasets_keep_classification_color_metadata(self):
+        for dataset, feature in (
+            ("clup", _clup_feature(classification_color="#17A2B8")),
+            ("parcels", _parcel_feature(classification_color="#17A2B8")),
+        ):
+            clean = validate_feature(dataset, feature)
+            self.assertEqual("#17A2B8", clean["properties"]["classification_color"])
+        # Buildings are not colored by category, so the metadata is dropped.
+        building = validate_feature(
+            "buildings", _building_feature(classification_color="#17A2B8")
+        )
+        self.assertNotIn("classification_color", building["properties"])
+
+    def test_revision_year(self):
+        self.assertEqual(2019, revision_year("clup:2019:6"))
+        self.assertIsNone(revision_year("current"))
+        self.assertIsNone(revision_year("clup:bad:6"))
+        self.assertIsNone(revision_year(None))
+
+    def test_identifier_default_expression(self):
+        # clup uses an internal id, so it is auto-generated with its prefix.
+        expression = identifier_default_expression("clup")
+        self.assertIsNotNone(expression)
+        self.assertIn("'ZN-'", expression)
+        self.assertIn("uuid()", expression)
+        # parcels carry an external cadastral id and must never be auto-filled.
+        self.assertIsNone(identifier_default_expression("parcels"))
+        for dataset, prefix in (
+            ("buildings", "BLDG"), ("hazards", "HZ"),
+            ("business_permits", "BUS"),
+        ):
+            self.assertIn("'{0}-'".format(prefix), identifier_default_expression(dataset))
 
     def test_build_diff_submission_shapes_added_updated_deleted(self):
         payload = build_diff_submission(

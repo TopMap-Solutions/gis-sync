@@ -2,6 +2,8 @@ import configparser
 import os
 import unittest
 
+from gis_sync import PLUGIN_VERSION
+
 
 class PluginMetadataTest(unittest.TestCase):
     def test_qgis_metadata_contains_required_release_fields(self):
@@ -11,6 +13,7 @@ class PluginMetadataTest(unittest.TestCase):
         loaded = parser.read(metadata_path)
 
         self.assertEqual([metadata_path], loaded)
+        self.assertEqual(PLUGIN_VERSION, parser.get("general", "version"))
         self.assertTrue(parser.has_section("general"))
         for field in ("name", "description", "version", "qgisMinimumVersion", "author"):
             self.assertTrue(parser.get("general", field).strip(), field)

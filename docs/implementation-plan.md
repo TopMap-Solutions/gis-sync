@@ -11,7 +11,7 @@
   hazards, and business permit locations.
 - In-memory QGIS layers that remember their dataset and source version.
 - Ready-to-edit empty layers for creating new records.
-- Capability-gated saving to Central Hub as reviewable drafts.
+- Capability-gated saving as immediately published Central Hub versions.
 
 Central Hub API v1 advertises writable datasets for authorized accounts and
 accepts `versioned-draft` submissions. Accounts without write permission receive
@@ -19,11 +19,11 @@ an empty writable-dataset list, so the plugin keeps **Save** unavailable.
 
 ## Required for a production rollout
 
-- Deploy the Central Hub submission models, route, permissions, and review
+- Deploy the Central Hub submission models, route, permissions, and versioning
   process together.
 - Confirm that capabilities list only datasets the signed-in account may change.
-- Keep server coverage for access rules, bad data, review state, and publication
-  separation.
+- Keep server coverage for access rules, bad data, version creation, and atomic
+  publication.
 - Smoke-test that QGIS converts geometry to EPSG:4326 and sends nothing without
   confirmation.
 
@@ -37,5 +37,5 @@ the code and server response, while the QGIS interface uses **Save** and
 2. Test sign-in and downloading against an isolated Central Hub API v1 server.
 3. Test on the current QGIS LTR and the oldest practical supported QGIS version.
 4. Run `make package`; it reruns the tests before creating the ZIP.
-5. Install `dist/gis_sync-0.4.0.zip` through QGIS.
+5. Install `dist/gis_sync-0.5.0.zip` through QGIS.
 6. Repeat sign-in, download, edit, create, and save checks with synthetic data.

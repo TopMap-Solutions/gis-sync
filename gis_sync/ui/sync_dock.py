@@ -27,8 +27,13 @@ from qgis.PyQt.QtWidgets import (
 )
 from qgis.core import Qgis, QgsApplication, QgsMapLayer, QgsProject
 
+from .. import PLUGIN_VERSION
 from ..adapters.api_client import ApiError, CentralHubClient
 from ..adapters.layer_loader import (
+    apply_business_markers,
+    apply_classification_colors,
+    apply_edit_defaults,
+    apply_parcel_pin_labels,
     baseline_identity_map,
     collect_features,
     collect_layer_diff,
@@ -48,6 +53,8 @@ from ..core.protocol import (
     feature_page,
     identity_field,
     features_fingerprint,
+    revision_year,
+    field_options,
     is_allowed_server_url,
     merge_feature_pages,
     normalize_catalog,
@@ -77,6 +84,7 @@ class GisSyncDock(QDockWidget):
         self.parcel_drawing_mode = PARCEL_MODE_BARANGAY
         self.parcel_barangays = []
         self.zoning_plan_types = []
+        self.field_options = {}
         self.active_layer_id = None
         # Per-layer {feature id: stable identity} captured at edit start, so an
         # incremental (diff) save can name features deleted during the edit.
@@ -108,13 +116,14 @@ class GisSyncDock(QDockWidget):
         header_layout.addWidget(logo)
         brand = QVBoxLayout()
         brand.setSpacing(1)
-        title = QLabel("TopMap Solutions")
-        title.setObjectName("brandTitle")
-        self.product_label = QLabel("CENTRAL HUB GIS SYNC")
-        self.product_label.setObjectName("brandProduct")
+        self.product_label = QLabel("GIS Sync — v{0}".format(PLUGIN_VERSION))
+        self.product_label.setObjectName("brandTitle")
         self.product_label.setWordWrap(True)
-        brand.addWidget(title)
         brand.addWidget(self.product_label)
+        self.vendor_label = QLabel("TopMap Solutions")
+        self.vendor_label.setObjectName("brandProduct")
+        self.vendor_label.setWordWrap(True)
+        brand.addWidget(self.vendor_label)
         header_layout.addLayout(brand, 1)
         # Compact header refresh: reload datasets, versions, and layers from the
         # server without a bulky button stacked in each tab.
@@ -168,22 +177,24 @@ class GisSyncDock(QDockWidget):
         connection_layout.setContentsMargins(8, 8, 8, 8)
         connection_layout.setSpacing(5)
 
-        # Gear toggle pinned top-left. The server URL lives behind it: the
-        # default view shows only username/password/Connect, and the gear flips
-        # the card to a settings view with the server URL and a Default reset.
+        # Labeled settings toggle aligned to the right. The server URL lives
+        # behind it: the default view shows username/password/Connect, and it flips
+        # the card to a settings view with the server URL and a default reset.
         settings_row = QHBoxLayout()
         settings_row.setContentsMargins(0, 0, 0, 0)
         self.settings_button = QToolButton()
         self.settings_button.setObjectName("settingsToggle")
         self.settings_button.setCheckable(True)
         self.settings_button.setAutoRaise(True)
+        self.settings_button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self.settings_button.setIcon(
             self._icon("/mActionOptions.svg", QStyle.SP_FileDialogDetailedView)
         )
         self.settings_button.setToolTip("Server settings")
+        self.settings_button.setText("Connection settings")
         self.settings_button.toggled.connect(self._toggle_login_settings)
-        settings_row.addWidget(self.settings_button, 0, Qt.AlignLeft)
         settings_row.addStretch(1)
+        settings_row.addWidget(self.settings_button, 0, Qt.AlignRight)
         connection_layout.addLayout(settings_row)
 
         self.server_edit = QLineEdit()
@@ -201,7 +212,7 @@ class GisSyncDock(QDockWidget):
         self.password_field = self._add_field(connection_layout, "Password", self.password_edit)
 
         # Reset the server URL to its default — only shown in the settings view.
-        self.default_button = QPushButton("Default")
+        self.default_button = QPushButton("Restore default server")
         self.default_button.setObjectName("secondaryButton")
         self.default_button.setIcon(
             self._icon("/mActionRefresh.svg", QStyle.SP_DialogResetButton)
@@ -238,6 +249,12 @@ class GisSyncDock(QDockWidget):
         self.download_barangay_combo.currentIndexChanged.connect(
             self._download_barangay_changed
         )
+        self.download_parcel_scope_combo = QComboBox()
+        self.download_parcel_scope_combo.addItem("All data", "all")
+        self.download_parcel_scope_combo.addItem("Per barangay", "barangay")
+        self.download_parcel_scope_combo.currentIndexChanged.connect(
+            self._download_parcel_scope_changed
+        )
         # Land Use & Zoning plan picker (FLUP / CLUP / Zoning Ordinance).
         self.download_plan_combo = QComboBox()
         self.download_plan_combo.currentIndexChanged.connect(
@@ -247,6 +264,10 @@ class GisSyncDock(QDockWidget):
         self.year_combo.currentIndexChanged.connect(self._year_changed)
         self.revision_combo = QComboBox()
         self._add_field(dataset_layout, "Dataset", self.dataset_combo)
+        self.download_parcel_scope_field = self._add_field(
+            dataset_layout, "Parcel view", self.download_parcel_scope_combo
+        )
+        self.download_parcel_scope_field.hide()
         self.download_barangay_field = self._add_field(
             dataset_layout, "Barangay", self.download_barangay_combo
         )
@@ -255,8 +276,12 @@ class GisSyncDock(QDockWidget):
             dataset_layout, "Plan", self.download_plan_combo
         )
         self.download_plan_field.hide()
-        self._add_field(dataset_layout, "Year", self.year_combo)
-        self._add_field(dataset_layout, "Version", self.revision_combo)
+        self.download_year_field = self._add_field(
+            dataset_layout, "Year", self.year_combo
+        )
+        self.download_revision_field = self._add_field(
+            dataset_layout, "Version", self.revision_combo
+        )
         self.load_button = QPushButton("Load")
         self.load_button.setObjectName("primaryButton")
         self.load_button.setIcon(self._icon("/mActionArrowDown.svg", QStyle.SP_ArrowDown))
@@ -265,17 +290,19 @@ class GisSyncDock(QDockWidget):
         self._size_action_button(self.load_button)
         self.edit_button = QPushButton("Start editing")
         self.edit_button.setObjectName("secondaryButton")
-        self.edit_button.setIcon(self.style().standardIcon(QStyle.SP_FileDialogDetailedView))
+        self.edit_button.setIcon(
+            self._icon("/mActionToggleEditing.svg", QStyle.SP_FileDialogDetailedView)
+        )
         self.edit_button.clicked.connect(self.start_editing)
         self.edit_button.setEnabled(False)
         self._size_action_button(self.edit_button)
-        self.boundaries_button = QPushButton("Load boundaries")
+        self.boundaries_button = QPushButton("Add boundary layer")
         self.boundaries_button.setObjectName("secondaryButton")
         self.boundaries_button.setIcon(
             self._icon("/mActionAddPolygonLayer.svg", QStyle.SP_FileDialogDetailedView)
         )
         self.boundaries_button.setToolTip(
-            "Load the LGU's barangay boundaries as a read-only reference overlay."
+            "Add the LGU's barangay boundaries as a read-only reference layer."
         )
         self.boundaries_button.clicked.connect(self.load_boundaries)
         self.boundaries_button.setEnabled(False)
@@ -362,16 +389,13 @@ class GisSyncDock(QDockWidget):
             submit_layout, "Barangay", self.submit_barangay_combo
         )
         self.submit_barangay_field.hide()
-        self.submit_button = QPushButton("Upload")
+        self.submit_button = QPushButton("Save")
         self.submit_button.setObjectName("primaryButton")
-        # A save uploads the edit to Central Hub, so mirror the Download arrow:
-        # up for the outgoing write, down for the incoming Load.
         self.submit_button.setIcon(
-            self._icon("/mActionArrowUp.svg", QStyle.SP_ArrowUp)
+            self._icon("/mActionSaveEdits.svg", QStyle.SP_DialogSaveButton)
         )
         self.submit_button.setToolTip(
-            "Enabled only when Central Hub advertises the versioned submission workflow "
-            "for the selected dataset."
+            "Publish the edited layer as the next Central Hub version."
         )
         self.submit_button.clicked.connect(self.submit_draft)
         self.submit_button.setEnabled(False)
@@ -389,8 +413,8 @@ class GisSyncDock(QDockWidget):
         boundaries_layout.setContentsMargins(8, 8, 8, 8)
         boundaries_layout.setSpacing(6)
         self.boundaries_lede = QLabel(
-            "Load the selected LGU's barangay boundaries as a read-only "
-            "reference overlay, styled to match the Central Hub web maps."
+            "Add the official barangay boundaries as a read-only reference layer. "
+            "Their styling matches Central Hub."
         )
         self.boundaries_lede.setWordWrap(True)
         self.boundaries_lede.setObjectName("fieldHint")
@@ -412,7 +436,7 @@ class GisSyncDock(QDockWidget):
             datasets, self._icon("/mActionArrowDown.svg", QStyle.SP_ArrowDown), "Download"
         )
         self.workspace_tabs.addTab(
-            submit, self._icon("/mActionArrowUp.svg", QStyle.SP_ArrowUp), "Save"
+            submit, self._icon("/mActionSaveEdits.svg", QStyle.SP_DialogSaveButton), "Save"
         )
         self.workspace_tabs.addTab(
             create, self._icon("/mActionCapturePolygon.svg", QStyle.SP_FileDialogNewFolder),
@@ -481,6 +505,9 @@ class GisSyncDock(QDockWidget):
         self.login_section.setTitle("Server settings" if show_settings else "Sign in")
         self.settings_button.setToolTip(
             "Back to sign in" if show_settings else "Server settings"
+        )
+        self.settings_button.setText(
+            "Back to sign in" if show_settings else "Connection settings"
         )
 
     def _reset_settings_to_default(self):
@@ -570,6 +597,10 @@ class GisSyncDock(QDockWidget):
             self.parcel_drawing_mode = parcel_drawing_mode(capabilities)
             self.parcel_barangays = parcel_barangays(capabilities)
             self.zoning_plan_types = zoning_plan_types(capabilities)
+            self.field_options = dict(
+                (dataset, field_options(capabilities, dataset))
+                for dataset in capabilities["datasets"]
+            )
             self.boundaries_available, self.boundaries_color = boundaries_capability(
                 capabilities
             )
@@ -616,6 +647,7 @@ class GisSyncDock(QDockWidget):
         self.parcel_drawing_mode = PARCEL_MODE_BARANGAY
         self.parcel_barangays = []
         self.zoning_plan_types = []
+        self.field_options = {}
         self._refresh_create_plan()
         self.active_layer_id = None
         self.dataset_combo.clear()
@@ -641,12 +673,12 @@ class GisSyncDock(QDockWidget):
 
     def _show_lgu_name(self, name):
         name = str(name or "").strip()
-        text = "CENTRAL HUB GIS SYNC"
+        text = "TopMap Solutions"
         if name:
             text += " · " + name
-        self.product_label.setText(text)
+        self.vendor_label.setText(text)
         self.boundaries_lgu_label.setText(
-            "Boundaries for {0}.".format(name) if name else ""
+            "Area: {0}".format(name) if name else ""
         )
 
     def _populate_catalog(self):
@@ -741,13 +773,21 @@ class GisSyncDock(QDockWidget):
         self._reload_download_versions(self.dataset_combo.currentData())
 
     def _refresh_download_barangay(self, dataset_id):
-        """Show a barangay picker for parcels in barangay mode on Download."""
-        show = (
+        """Offer all parcels or a single barangay on Download."""
+        parcel_scopes = (
             dataset_id == "parcels"
             and self.parcel_drawing_mode == PARCEL_MODE_BARANGAY
             and bool(self.parcel_barangays)
         )
-        if show:
+        self.download_parcel_scope_field.setVisible(parcel_scopes)
+        hide_versions = parcel_scopes and self._download_all_parcels()
+        self.download_year_field.setVisible(not hide_versions)
+        self.download_revision_field.setVisible(not hide_versions)
+        show_barangay = (
+            parcel_scopes
+            and self.download_parcel_scope_combo.currentData() == "barangay"
+        )
+        if show_barangay:
             current = self.download_barangay_combo.currentText()
             self.download_barangay_combo.blockSignals(True)
             self.download_barangay_combo.clear()
@@ -757,7 +797,18 @@ class GisSyncDock(QDockWidget):
             if index >= 0:
                 self.download_barangay_combo.setCurrentIndex(index)
             self.download_barangay_combo.blockSignals(False)
-        self.download_barangay_field.setVisible(show)
+        self.download_barangay_field.setVisible(show_barangay)
+
+    def _download_parcel_scope_changed(self, *_args):
+        self._refresh_download_barangay(self.dataset_combo.currentData())
+        self._reload_download_versions(self.dataset_combo.currentData())
+
+    def _download_all_parcels(self):
+        return (
+            self.dataset_combo.currentData() == "parcels"
+            and self.parcel_drawing_mode == PARCEL_MODE_BARANGAY
+            and self.download_parcel_scope_combo.currentData() == "all"
+        )
 
     def _download_barangay(self):
         """The barangay selected on Download, or None when not applicable."""
@@ -765,6 +816,7 @@ class GisSyncDock(QDockWidget):
             self.dataset_combo.currentData() == "parcels"
             and self.parcel_drawing_mode == PARCEL_MODE_BARANGAY
             and self.parcel_barangays
+            and self.download_parcel_scope_combo.currentData() == "barangay"
         ):
             return self.download_barangay_combo.currentData()
         return None
@@ -777,6 +829,24 @@ class GisSyncDock(QDockWidget):
         barangay = self._download_barangay()
         plan_type = self._download_plan_type()
         self._versions = []
+        if self.client is not None and self._download_all_parcels():
+            # Parcel versions are published independently per barangay.  A
+            # single year/version can therefore represent only one subset.
+            # ``current`` with no barangay is the API contract for combining
+            # every barangay's own currently published parcel version.
+            self._download_has_data = True
+            self.year_combo.blockSignals(True)
+            self.year_combo.clear()
+            self.year_combo.addItem("All published barangays", None)
+            self.year_combo.setEnabled(False)
+            self.year_combo.blockSignals(False)
+            self.revision_combo.clear()
+            self.revision_combo.addItem("Current published per barangay", "current")
+            self.revision_combo.setEnabled(False)
+            self.load_button.setEnabled(True)
+            return
+        self.download_year_field.show()
+        self.download_revision_field.show()
         if self.client is not None and dataset_id and hasattr(self.client, "versions"):
             try:
                 payload = self.client.versions(
@@ -784,12 +854,23 @@ class GisSyncDock(QDockWidget):
                 )
                 rows = payload.get("versions") if isinstance(payload, dict) else None
                 if isinstance(rows, list):
-                    self._versions = [r for r in rows if isinstance(r, dict)]
+                    # This plugin loads published Central Hub data.  The versions
+                    # endpoint also includes working/unpublished versions, which
+                    # the web maps deliberately do not render.  Keeping those in
+                    # the picker made "Latest published" select a newer empty
+                    # working version for datasets such as hazards and business
+                    # permits, even though their published web layers had data.
+                    self._versions = [
+                        r for r in rows
+                        if isinstance(r, dict) and r.get("published") is True
+                    ]
             except Exception:  # optional enhancement; never block Download
                 self._versions = []
-        # A selected barangay with no versions has nothing to download: show
-        # "No data" and disable Load instead of fetching an empty layer.
-        if barangay is not None and not self._versions:
+        # A selected barangay or plan (FLUP/CLUP/Zoning) with no versions has
+        # nothing to download: show "No data" and disable Load instead of falling
+        # back to the catalog's current_revision — that belongs to the dataset as
+        # a whole, so loading it would fetch an empty/wrong layer for this plan.
+        if (barangay is not None or plan_type is not None) and not self._versions:
             self._show_download_no_data()
             return
         self._download_has_data = True
@@ -797,7 +878,7 @@ class GisSyncDock(QDockWidget):
         self.revision_combo.setEnabled(True)
         self.year_combo.blockSignals(True)
         self.year_combo.clear()
-        self.year_combo.addItem("Current published", None)
+        self.year_combo.addItem("Latest published", None)
         years = sorted({r.get("year") for r in self._versions if r.get("year")}, reverse=True)
         for year in years:
             self.year_combo.addItem(str(year), year)
@@ -826,25 +907,52 @@ class GisSyncDock(QDockWidget):
         item = next((row for row in self.catalog if row["id"] == dataset_id), None)
         year = self.year_combo.currentData()
         if year is None:
+            # "Latest published" must reflect the newest version actually fetched
+            # for the selected plan (FLUP/CLUP/Zoning), not the catalog's single
+            # current_revision, which ignores the plan and looks stuck on one id.
+            latest = self._latest_version_row()
+            if latest is not None:
+                self.revision_combo.addItem(
+                    "{0} — Version {1} (current)".format(
+                        latest.get("year"), latest.get("version")
+                    ),
+                    latest.get("revision"),
+                )
+                return
             revision = item.get("current_revision") if item else None
-            self.revision_combo.addItem(
-                "Current{0}".format(" · " + str(revision) if revision else ""),
-                revision or "current",
-            )
+            label = "Current version"
+            parts = str(revision or "").split(":")
+            if len(parts) == 3 and parts[1] and parts[2]:
+                label = "{0} — Version {1} (current)".format(parts[1], parts[2])
+            self.revision_combo.addItem(label, revision or "current")
             return
         for row in self._versions:
             if row.get("year") != year:
                 continue
-            label = "v{0}{1}".format(
-                row.get("version"), " · current" if row.get("published") else ""
+            label = "Version {0}{1}".format(
+                row.get("version"), " (current)" if row.get("published") else ""
             )
             self.revision_combo.addItem(label, row.get("revision"))
+
+    def _latest_version_row(self):
+        """The newest fetched published version (by year/version), or None."""
+        rows = [
+            r for r in self._versions
+            if r.get("published") is True
+            and r.get("year") is not None and r.get("version") is not None
+        ]
+        if not rows:
+            return None
+        return max(rows, key=lambda r: (r.get("year"), r.get("version")))
 
     def load_dataset(self):
         if self.client is None or not self._download_has_data:
             return
         dataset = self.dataset_combo.currentData()
+        all_parcels = self._download_all_parcels()
         revision = self.revision_combo.currentData() or "current"
+        if all_parcels:
+            revision = "current"
         barangay = self._download_barangay()
         plan_type = self._download_plan_type()
         self.load_button.setEnabled(False)
@@ -865,22 +973,44 @@ class GisSyncDock(QDockWidget):
             # clup has no barangay, so the plan label fills the name's suffix.
             plan_label = dict(self.zoning_plan_types).get(plan_type) if plan_type else None
             name = self._layer_display_name(dataset, revision, barangay or plan_label)
-            layer = load_feature_collection(name, collection, dataset=dataset)
+            layer = load_feature_collection(
+                name, collection, dataset=dataset,
+                choices=self.field_options.get(dataset),
+            )
             layer.setCustomProperty("gis-sync/dataset", dataset)
             layer.setCustomProperty("gis-sync/revision", str(revision))
+            if all_parcels:
+                # This layer combines independently versioned barangays and
+                # cannot safely be submitted as one parcel version.
+                layer.setCustomProperty("gis-sync/reference-only", True)
+                layer.setReadOnly(True)
             if barangay:
                 # Remember the barangay so an edit saves back to the same one.
                 layer.setCustomProperty("gis-sync/barangay", barangay)
             if plan_type:
                 # Remember which plan layer this is (FLUP / CLUP / Zoning).
                 layer.setCustomProperty("gis-sync/plan_type", plan_type)
+            # A new feature drawn on this loaded version defaults to the same plan
+            # year, and (for datasets like clup) auto-generates its required id,
+            # so the attribute form no longer opens on NULL required fields.
+            apply_edit_defaults(layer, dataset, year=revision_year(revision))
+            # Mirror the web map's per-category colors (clup, hazards) so a saved
+            # edit carries them back (new categories keep their QGIS color
+            # server-side). A no-op for datasets that aren't colored by category.
+            apply_classification_colors(layer, dataset)
+            if dataset == "parcels":
+                # Keep the land-class outline and identify each polygon by PIN.
+                apply_parcel_pin_labels(layer)
+            if dataset == "business_permits":
+                # Show the same per-category pin markers as the web map.
+                apply_business_markers(layer)
             self.active_layer_id = layer.id()
             # Remember the loaded content so an unchanged layer is not re-saved
             # as an identical next version.
             self._store_baseline_fingerprint(layer, dataset)
             self.edit_button.setText("Start editing")
-            self.edit_button.setEnabled(True)
-            self.add_parcel_button.setEnabled(dataset == "parcels")
+            self.edit_button.setEnabled(not all_parcels)
+            self.add_parcel_button.setEnabled(dataset == "parcels" and not all_parcels)
             self._populate_submit_layers()
             self._status(
                 "Loaded {0:,} {1} features · version {2}".format(
@@ -929,8 +1059,9 @@ class GisSyncDock(QDockWidget):
         if layer.isEditable() or layer.startEditing():
             self._capture_baseline_ids(layer)
             self._status(
-                "Editing {0}. Use QGIS editing tools, then create a draft version "
-                "when the server permits submissions.".format(layer.name())
+                "Editing {0}. Use QGIS editing tools, then save when ready.".format(
+                    layer.name()
+                )
             )
             self.edit_button.setText("Editing")
             self.edit_button.setEnabled(False)
@@ -1010,11 +1141,13 @@ class GisSyncDock(QDockWidget):
             barangay = self.create_barangay_combo.currentData()
         plan_type = self._create_plan_type()
         layer = create_empty_dataset_layer(
-            dataset, year=year, barangay=barangay, plan_type=plan_type
+            dataset, year=year, barangay=barangay, plan_type=plan_type,
+            choices=self.field_options.get(dataset),
         )
         self.active_layer_id = layer.id()
         self._activate_layer(layer)
         layer.startEditing()
+        self._watch_layer_changes(layer)
         self.edit_button.setText("Data-entry layer is ready for editing")
         self.edit_button.setEnabled(False)
         self.add_parcel_button.setEnabled(True)
@@ -1068,9 +1201,20 @@ class GisSyncDock(QDockWidget):
             if layer.type() != QgsMapLayer.VectorLayer:
                 continue
             dataset = layer.customProperty("gis-sync/dataset")
-            if dataset:
+            if dataset and not layer.customProperty("gis-sync/reference-only"):
                 layers.append((layer, dataset))
         return layers
+
+    def _watch_layer_changes(self, layer):
+        """Keep Save controls synchronized while a data-entry layer changes."""
+        if layer.customProperty("gis-sync/form-watch"):
+            return
+        layer.setCustomProperty("gis-sync/form-watch", True)
+        layer.featureAdded.connect(lambda _fid: self._refresh_submit_state())
+        layer.featureDeleted.connect(lambda _fid: self._refresh_submit_state())
+        layer.attributeValueChanged.connect(
+            lambda _fid, _index, _value: self._refresh_submit_state()
+        )
 
     def _populate_submit_layers(self):
         current = self.submit_layer_combo.currentData()
@@ -1103,13 +1247,15 @@ class GisSyncDock(QDockWidget):
         self.submit_button.setEnabled(enabled)
         self._refresh_submit_barangays(layer, dataset)
         if layer is None:
-            self.submit_button.setToolTip("Load a Central Hub dataset to submit edits.")
+            self.submit_button.setToolTip("Load a Central Hub dataset to save edits.")
         elif not enabled:
             self.submit_button.setToolTip(
-                "Central Hub does not advertise draft submissions for '{0}'.".format(dataset)
+                "Central Hub does not allow saving for '{0}'.".format(dataset)
             )
         else:
-            self.submit_button.setToolTip("Stage these features as a versioned draft.")
+            self.submit_button.setToolTip(
+                "Publish these edits immediately as the next Central Hub version."
+            )
 
     def _refresh_submit_barangays(self, layer, dataset):
         """Show a barangay picker for parcels, filled from the layer's features."""
@@ -1124,6 +1270,9 @@ class GisSyncDock(QDockWidget):
             return
         current = self.submit_barangay_combo.currentText()
         names = set()
+        stored_barangay = layer.customProperty("gis-sync/barangay")
+        if stored_barangay:
+            names.add(str(stored_barangay).strip())
         field_index = layer.fields().indexOf("barangay_name")
         if field_index >= 0:
             for feature in layer.getFeatures():
@@ -1168,6 +1317,7 @@ class GisSyncDock(QDockWidget):
         return build_submission(
             dataset, base_revision, raw_features, barangay=barangay, year=year,
             city_mode=city_mode, plan_type=plan_type,
+            choices=self.field_options.get(dataset),
         )
 
     def _store_baseline_fingerprint(self, layer, dataset):
@@ -1225,7 +1375,9 @@ class GisSyncDock(QDockWidget):
         confirm = QMessageBox.question(
             self,
             "Save to Central Hub?",
-            "Save {0} {1} change(s) to Central Hub?".format(count, dataset),
+            "Publish {0} {1} change(s) as the next Central Hub version now?".format(
+                count, dataset.replace("_", " ")
+            ),
             QMessageBox.Yes | QMessageBox.Cancel,
             QMessageBox.Cancel,
         )
@@ -1278,7 +1430,7 @@ class GisSyncDock(QDockWidget):
             # Nothing changed since the loaded/last-saved version: saving would
             # only create an identical next version, so skip the upload.
             self._message(
-                "No changes since the last saved version — nothing uploaded.",
+                "No changes since the last saved version — nothing to save.",
                 Qgis.Info,
             )
             return
@@ -1286,7 +1438,9 @@ class GisSyncDock(QDockWidget):
         confirm = QMessageBox.question(
             self,
             "Save to Central Hub?",
-            "Save {0} {1} item(s) to Central Hub?".format(count, dataset),
+            "Publish {0} {1} item(s) as the next Central Hub version now?".format(
+                count, dataset.replace("_", " ")
+            ),
             QMessageBox.Yes | QMessageBox.Cancel,
             QMessageBox.Cancel,
         )

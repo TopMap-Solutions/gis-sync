@@ -76,6 +76,35 @@ NON_NEGATIVE_FIELDS = {
     "business_permits": ("year_started", "year_ended"),
 }
 
+# Datasets whose stable identifier is an internal code the plugin may generate,
+# with the short prefix to use. Datasets absent here (e.g. ``parcels``) carry a
+# real external identifier that must be typed, so they are never auto-filled.
+AUTO_IDENTIFIER_PREFIX = {
+    "clup": "ZN",
+    "buildings": "BLDG",
+    "hazards": "HZ",
+    "business_permits": "BUS",
+}
+
+# Datasets whose zones are colored per category, with the attribute that names the
+# category. On load the plugin colors by it (mirroring the web map); on save the
+# color travels back as ``classification_color`` so the server keeps each LGU's
+# category colors. Business permits color as one flat layer, so are not listed.
+CLASSIFICATION_FIELD = {
+    "clup": "classification",
+    "hazards": "hazard_type",
+    "parcels": "land_class",
+}
+
+# Datasets colored on the outline (not a filled symbol). Parcels read as an
+# outline-by-land_class map in Central Hub, so QGIS matches that.
+OUTLINE_CATEGORY_DATASETS = ("parcels",)
+
+
+def classification_field(dataset):
+    """The attribute a dataset's features are colored by, or None if uncolored."""
+    return CLASSIFICATION_FIELD.get(dataset)
+
 # Presentation metadata is kept in core so the QGIS adapter and UI use the same
 # submission contract. ``kind`` is deliberately toolkit-neutral.
 FIELD_DEFINITIONS = {
@@ -129,15 +158,98 @@ FIELD_DEFINITIONS = {
         ("year_ended", "Year Ended", "integer", False),
         ("barangay_name", "Barangay", "text", True),
         ("address_line", "Address", "text", True),
-        ("category", "Category", "text", False),
+        ("category", "Category", "choice", False),
         ("line_of_business", "Line of Business", "text", False),
     ),
 }
+
+# Canonical value/label pairs used by Central Hub API v1. Newer servers may
+# override these through ``field_options`` in capabilities, avoiding a plugin
+# release when a controlled vocabulary changes.
+FIELD_OPTIONS = {
+    "parcels": {
+        "land_use": tuple((v, v) for v in (
+            "Residential", "Commercial", "Agricultural", "Industrial",
+            "Institutional", "Open space", "Mixed use", "Other",
+        )),
+        "classification": tuple((v, v) for v in (
+            "Residential", "Commercial", "Agricultural", "Industrial", "Special",
+        )),
+    },
+    "clup": {
+        "classification": tuple((v, v) for v in (
+            "Residential", "Commercial", "Agricultural", "Industrial", "Special",
+        )),
+    },
+    "hazards": {
+        "hazard_type": tuple((v, v) for v in (
+            "Flood", "Landslide", "Storm surge", "Earthquake", "Volcanic", "Fire", "Other",
+        )),
+        "severity": tuple((v, v) for v in ("Low", "Moderate", "High", "Very high")),
+    },
+    "business_permits": {
+        "ownership_type": (
+            ("sole", "Sole proprietorship"), ("opc", "One-person corporation"),
+            ("partnership", "Partnership"), ("corporation", "Corporation"),
+            ("cooperative", "Cooperative"),
+            ("association", "Association or foundation"),
+        ),
+        "office_type": (
+            ("main", "Main or principal office"), ("branch", "Branch"),
+            ("admin", "Administrative office"), ("sales", "Sales office"),
+            ("showroom", "Showroom"), ("warehouse", "Warehouse"),
+            ("virtual", "Virtual office"),
+        ),
+        "status": tuple((v, v.title()) for v in (
+            "active", "closed", "transferred", "retired",
+        )),
+        "category": (
+            ("cafe", "Cafe or coffee shop"),
+            ("restaurant", "Restaurant or food service"), ("bakery", "Bakery"),
+            ("grocery", "Grocery or sari-sari store"), ("retail", "General retail"),
+            ("pharmacy", "Pharmacy or drugstore"),
+            ("health", "Clinic or health service"), ("lodging", "Hotel or lodging"),
+            ("finance", "Bank or financial service"),
+            ("education", "School or training"),
+            ("automotive", "Automotive or repair"), ("fuel", "Fuel station"),
+            ("manufacturing", "Manufacturing"), ("warehouse", "Warehouse"),
+            ("professional", "Office or professional service"),
+            ("agriculture", "Agriculture"),
+            ("entertainment", "Entertainment"), ("other", "Other"),
+        ),
+    },
+}
+
+
+def business_categories():
+    """The business permit category codes, in form order (also the marker names)."""
+    return tuple(value for value, _label in FIELD_OPTIONS["business_permits"]["category"])
 
 
 def dataset_fields(dataset):
     """Return toolkit-neutral editable field definitions for a dataset."""
     return FIELD_DEFINITIONS.get(dataset, ())
+
+
+def field_options(capabilities, dataset):
+    """Return choices, preferring values advertised by Central Hub."""
+    result = dict(FIELD_OPTIONS.get(dataset, {}))
+    advertised = capabilities.get("field_options") if isinstance(capabilities, dict) else None
+    rows = advertised.get(dataset) if isinstance(advertised, dict) else None
+    if not isinstance(rows, dict):
+        return result
+    for field, choices in rows.items():
+        if not isinstance(choices, list):
+            continue
+        clean = []
+        for choice in choices:
+            if not isinstance(choice, dict) or choice.get("value") is None:
+                continue
+            value = str(choice["value"])
+            clean.append((value, str(choice.get("label") or value)))
+        if clean:
+            result[str(field)] = tuple(clean)
+    return result
 
 
 class ProtocolError(ValueError):
@@ -361,7 +473,7 @@ def _clean_properties(dataset, raw):
     return cleaned
 
 
-def validate_feature(dataset, feature):
+def validate_feature(dataset, feature, choices=None):
     """Validate and normalize one feature for submission.
 
     Raises ``ProtocolError`` with a staff-readable message. Returns a GeoJSON
@@ -398,11 +510,39 @@ def validate_feature(dataset, feature):
         if year < 1900 or year > 2200:
             raise ProtocolError("Field 'year' must be between 1900 and 2200.")
         props["year"] = year
+    if dataset == "business_permits":
+        for field in ("year_started", "year_ended"):
+            if field not in props:
+                continue
+            try:
+                value = int(props[field])
+            except (TypeError, ValueError):
+                raise ProtocolError("Field '{0}' must be a whole year.".format(field))
+            if value < 1900 or value > 2200:
+                raise ProtocolError("Field '{0}' must be between 1900 and 2200.".format(field))
+            props[field] = value
+        if props.get("year_started") and props.get("year_ended"):
+            if props["year_ended"] < props["year_started"]:
+                raise ProtocolError("Year ended cannot be earlier than year started.")
+        effective_choices = choices or FIELD_OPTIONS[dataset]
+        for field, options in effective_choices.items():
+            value = props.get(field)
+            allowed = set(item[0] for item in options)
+            if value is not None and value not in allowed:
+                raise ProtocolError("Field '{0}' has an unsupported value.".format(field))
+    if dataset in CLASSIFICATION_FIELD:
+        # Carry the category's QGIS color through as metadata (not a writable
+        # attribute): the server adopts it as the color of that classification so
+        # each LGU's own colors persist in Postgres.
+        raw_props = feature.get("properties") or {}
+        color = raw_props.get("classification_color")
+        if isinstance(color, str) and color.strip():
+            props["classification_color"] = color.strip()
     return {"type": "Feature", "geometry": geometry, "properties": props}
 
 
 def build_submission(dataset, base_revision, features, note="", barangay=None,
-                     year=None, city_mode=False, plan_type=None):
+                     year=None, city_mode=False, plan_type=None, choices=None):
     """Assemble a validated draft-submission payload.
 
     Enforces the identity rule that matters for a cadastral hub: the stable
@@ -435,7 +575,15 @@ def build_submission(dataset, base_revision, features, note="", barangay=None,
     validated = []
     seen_ids = set()
     for feature in features:
-        clean = validate_feature(dataset, feature)
+        clean = validate_feature(dataset, feature, choices=choices)
+        if dataset == "parcels" and not city_mode:
+            feature_barangay = clean["properties"].get("barangay_name", "").strip()
+            if feature_barangay != barangay.strip():
+                raise ProtocolError(
+                    "Every parcel must belong to the selected barangay '{0}'.".format(
+                        barangay.strip()
+                    )
+                )
         identity = clean["properties"].get(identity_field)
         if identity in seen_ids:
             raise ProtocolError(
@@ -554,6 +702,39 @@ def identity_field(dataset):
     """The stable identifier field for a dataset (e.g. ``building_id``)."""
     fields = REQUIRED_FIELDS.get(dataset)
     return fields[0] if fields else None
+
+
+def revision_year(revision):
+    """The version year from a ``<dataset>:<year>:<version>`` revision, or None.
+
+    ``current`` and any other non-canonical revision yields ``None`` so callers
+    fall back to no default rather than guessing a year.
+    """
+    parts = str(revision or "").split(":")
+    if len(parts) == 3:
+        try:
+            return int(parts[1])
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def identifier_default_expression(dataset):
+    """A QGIS default-value expression that auto-generates a unique stable id.
+
+    Returns ``None`` for datasets whose identifier is external and must be typed.
+    The expression yields e.g. ``ZN-1A2B3C4D``: a drawn feature is never left
+    without the required unique id, and two features never collide (the suffix is
+    the first eight hex characters of a fresh UUID). Kept here, not in the QGIS
+    adapter, so the identifier format stays a core protocol decision.
+    """
+    prefix = AUTO_IDENTIFIER_PREFIX.get(dataset)
+    if not prefix:
+        return None
+    return (
+        "'{0}-' || upper(left(regexp_replace(uuid(), '[^0-9a-fA-F]', ''), 8))"
+        .format(prefix)
+    )
 
 
 def diff_change_count(payload):

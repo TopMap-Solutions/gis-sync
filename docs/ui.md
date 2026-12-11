@@ -5,9 +5,10 @@ and uses standard QGIS and Qt controls, spacing, and icons.
 
 ## Sign in
 
-Before connecting, the dock shows the server URL, username, password, and
-**Connect** button. The server address must use HTTPS, except during local
-development. The plugin does not save the password or access token.
+Before connecting, the dock shows the username, password, and **Connect**
+button. **Connection settings** reveals the server URL and its reset action.
+The server address must use HTTPS, except during local development. The plugin
+does not save the password or access token.
 
 After sign-in, **Log out** appears in the header and the work tabs become
 available.
@@ -27,9 +28,9 @@ features have changed. Select **Refresh** if the layer list or counts are out of
 date, then select **Save**.
 
 The plugin checks the full layer and shows a short confirmation before sending
-anything. Central Hub receives a draft for review; the plugin does not publish
-it. If the server does not allow saving for that dataset, the button remains
-unavailable.
+anything. Central Hub immediately publishes the save as the dataset's next
+version. If the server does not allow saving for that dataset, the button
+remains unavailable.
 
 ### Create New
 
@@ -38,8 +39,13 @@ second action to add a feature and complete its QGIS form. The button names
 change to match the chosen dataset, such as **New parcels layer** and
 **Add parcel**.
 
-When the new layer is ready, use the **Save** tab to send it to Central Hub for
-review.
+When the new layer is ready, use the **Save** tab to publish its first version
+through Central Hub.
+
+### Boundaries
+
+Select **Add boundary layer** to add the selected LGU's official barangay
+boundaries as a read-only reference layer.
 
 ## Layout and wording
 

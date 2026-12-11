@@ -1,10 +1,12 @@
 """Create QGIS memory layers from Central Hub GeoJSON without plaintext temp files."""
 
 import json
+import os
 
-from qgis.PyQt.QtCore import QVariant
+from qgis.PyQt.QtCore import Qt, QVariant
 from qgis.PyQt.QtGui import QColor
 from qgis.core import (
+    QgsCategorizedSymbolRenderer,
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform,
     QgsDefaultValue,
@@ -14,6 +16,11 @@ from qgis.core import (
     QgsFieldConstraints,
     QgsEditorWidgetSetup,
     QgsFillSymbol,
+    QgsMarkerSymbol,
+    QgsRendererCategory,
+    QgsSingleSymbolRenderer,
+    QgsSimpleFillSymbolLayer,
+    QgsSvgMarkerSymbolLayer,
     QgsJsonUtils,
     QgsLineSymbol,
     QgsPalLayerSettings,
@@ -24,7 +31,16 @@ from qgis.core import (
     QgsVectorLayerSimpleLabeling,
 )
 
-from ..core.protocol import DEFAULT_BOUNDARY_COLOR, dataset_fields
+from ..core.protocol import (
+    DEFAULT_BOUNDARY_COLOR,
+    OUTLINE_CATEGORY_DATASETS,
+    business_categories,
+    classification_field,
+    dataset_fields,
+    field_options,
+    identifier_default_expression,
+    identity_field,
+)
 
 
 def _field_type(value):
@@ -37,7 +53,8 @@ def _field_type(value):
     return QVariant.String
 
 
-def load_feature_collection(name, collection, dataset=None, default_geometry="None"):
+def load_feature_collection(name, collection, dataset=None, default_geometry="None",
+                            choices=None):
     features = collection.get("features", [])
     geometry_name = default_geometry
     for item in features:
@@ -69,7 +86,16 @@ def load_feature_collection(name, collection, dataset=None, default_geometry="No
     ])
     layer.updateFields()
     if schema:
-        _configure_data_entry(layer, schema)
+        _configure_data_entry(layer, dataset, schema, choices or field_options({}, dataset))
+        schema_names = set(item[0] for item in schema)
+        for field in layer.fields():
+            if field.name() not in schema_names:
+                # API metadata is useful for round-tripping but is owned by the
+                # server and must not clutter an append/edit attribute form.
+                index = layer.fields().indexFromName(field.name())
+                layer.setEditorWidgetSetup(index, QgsEditorWidgetSetup("Hidden", {}))
+        if dataset == "business_permits":
+            _apply_business_defaults(layer)
     qgs_features = []
     for item, row in zip(features, properties):
         feature = QgsFeature(layer.fields())
@@ -141,8 +167,63 @@ def _label_boundary(layer):
     layer.setLabelsEnabled(True)
 
 
+def apply_parcel_pin_labels(layer):
+    """Label parcel polygons with their Central Hub PIN identifier."""
+    field = "pin_id" if layer.fields().indexFromName("pin_id") >= 0 else "pin"
+    if layer.fields().indexFromName(field) < 0:
+        return
+    settings = QgsPalLayerSettings()
+    settings.fieldName = field
+    settings.enabled = True
+    # PINs are useful for close inspection, but become an unreadable wall of
+    # text at barangay/city extent.  Show them only at 1:5,000 and closer.
+    settings.scaleVisibility = True
+    settings.minimumScale = 0
+    settings.maximumScale = 5000
+    # Keep PINs inside their polygon and let the labeling engine drop labels
+    # which do not fit or would collide with a neighbor.
+    settings.placement = QgsPalLayerSettings.Horizontal
+    settings.fitInPolygonOnly = True
+    settings.centroidInside = True
+    settings.displayAll = False
+    text = QgsTextFormat()
+    text.setColor(QColor("#1f2937"))
+    text.setSize(8)
+    buffer = QgsTextBufferSettings()
+    buffer.setEnabled(True)
+    buffer.setSize(1)
+    buffer.setColor(QColor("#ffffff"))
+    text.setBuffer(buffer)
+    settings.setFormat(text)
+    layer.setLabeling(QgsVectorLayerSimpleLabeling(settings))
+    layer.setLabelsEnabled(True)
+    layer.triggerRepaint()
+
+
+def apply_edit_defaults(layer, dataset, year=None):
+    """Auto-fill the fields staff should not retype on every drawn feature.
+
+    ``year`` (the loaded/created version year) becomes the default for the
+    ``year`` column, so a new feature joins the same plan year instead of being
+    left NULL. For datasets with an internal identifier (e.g. ``clup``'s
+    ``zone_id``) the required unique id is auto-generated, so the attribute form
+    opens filled rather than showing a NULL the server would reject. The format
+    decisions stay in ``core``; this only binds them to QGIS default values.
+    """
+    if year is not None:
+        year_index = layer.fields().indexFromName("year")
+        if year_index >= 0:
+            layer.setDefaultValueDefinition(year_index, QgsDefaultValue(str(int(year))))
+    expression = identifier_default_expression(dataset)
+    if expression:
+        id_name = identity_field(dataset)
+        id_index = layer.fields().indexFromName(id_name) if id_name else -1
+        if id_index >= 0:
+            layer.setDefaultValueDefinition(id_index, QgsDefaultValue(expression))
+
+
 def create_empty_dataset_layer(dataset, name=None, year=None, barangay=None,
-                               plan_type=None):
+                               plan_type=None, choices=None):
     """Create an editable layer with the dataset contract's geometry and columns.
 
     ``plan_type`` (FLUP / CLUP / Zoning) is stamped for the ``clup`` dataset so a
@@ -153,10 +234,11 @@ def create_empty_dataset_layer(dataset, name=None, year=None, barangay=None,
         "properties": dict((field[0], None) for field in dataset_fields(dataset)),
     }]}
     layer = load_feature_collection(
-        name or "Central Hub · {0} · new draft".format(dataset.upper()),
+        name or "Central Hub · {0} · new layer".format(dataset.upper()),
         collection,
         dataset=dataset,
         default_geometry="Point" if dataset == "business_permits" else "Polygon",
+        choices=choices or field_options({}, dataset),
     )
     layer.dataProvider().deleteFeatures([feature.id() for feature in layer.getFeatures()])
     layer.updateExtents()
@@ -180,37 +262,36 @@ def create_empty_dataset_layer(dataset, name=None, year=None, barangay=None,
     if dataset == "clup" and plan_type:
         # Remember which Land Use & Zoning layer this is (FLUP / CLUP / Zoning).
         layer.setCustomProperty("gis-sync/plan_type", plan_type)
+    # Auto-generate the required stable id for every drawn feature (year is
+    # already defaulted above when it was provided).
+    apply_edit_defaults(layer, dataset)
+    if dataset == "business_permits":
+        _apply_business_defaults(layer)
+        # New business layer draws category markers too, so pins look right at once.
+        apply_business_markers(layer)
     return layer
 
 
-def _configure_data_entry(layer, schema):
+def _configure_data_entry(layer, dataset, schema, choices):
     """Apply readable aliases and practical QGIS attribute-form widgets."""
-    choices = {
-        "land_use": ["Residential", "Commercial", "Agricultural", "Industrial",
-                     "Institutional", "Open space", "Mixed use", "Other"],
-        "classification": ["Residential", "Commercial", "Agricultural",
-                           "Industrial", "Special"],
-        "hazard_type": ["Flood", "Landslide", "Storm surge", "Earthquake",
-                        "Volcanic", "Fire", "Other"],
-        "severity": ["Low", "Moderate", "High", "Very high"],
-        "ownership_type": ["sole", "opc", "partnership", "corporation",
-                           "cooperative", "association"],
-        "office_type": ["main", "branch", "admin", "sales", "showroom",
-                        "warehouse", "virtual"],
-        "status": ["active", "closed", "transferred", "retired"],
-    }
     for name, label, kind, required in schema:
         index = layer.fields().indexFromName(name)
         if index < 0:
             continue
         layer.setFieldAlias(index, label + (" *" if required else ""))
-        if required:
-            layer.setFieldConstraint(index, QgsFieldConstraints.ConstraintNotNull)
+        # Required values are validated before Save.  Do not use QGIS's hard
+        # NotNull form constraint here: it disables OK and prevents staff from
+        # capturing several geometries before completing their attributes.
         if name in ("parcel_id", "building_id", "zone_id", "hazard_id",
                     "account_number"):
             layer.setFieldConstraint(index, QgsFieldConstraints.ConstraintUnique)
+        if name == identity_field(dataset) and identifier_default_expression(dataset):
+            # Internal synchronization IDs are generated locally and remain out
+            # of the staff form. Django still generates its actual database PK.
+            layer.setEditorWidgetSetup(index, QgsEditorWidgetSetup("Hidden", {}))
+            continue
         if kind == "choice":
-            values = dict((value, value) for value in choices.get(name, []))
+            values = dict((label, value) for value, label in choices.get(name, ()))
             layer.setEditorWidgetSetup(index, QgsEditorWidgetSetup("ValueMap", values))
         elif kind == "multiline":
             layer.setEditorWidgetSetup(
@@ -231,6 +312,158 @@ def _configure_data_entry(layer, schema):
             )
 
 
+def _apply_business_defaults(layer):
+    """Avoid nullable enum controls in a newly captured business form."""
+    defaults = {
+        "ownership_type": "sole",
+        "office_type": "main",
+        "status": "active",
+        "category": "other",
+    }
+    for name, value in defaults.items():
+        index = layer.fields().indexFromName(name)
+        if index >= 0:
+            layer.setDefaultValueDefinition(
+                index, QgsDefaultValue("'{0}'".format(value))
+            )
+
+
+def apply_classification_colors(layer, dataset):
+    """Color a dataset's zones by category using the colors Central Hub sent.
+
+    Builds a categorized renderer from each feature's category attribute (e.g.
+    ``classification`` for clup, ``hazard_type`` for hazards) and its
+    ``classification_color`` so QGIS mirrors the web map's legend colors. The same
+    colors then flow back on save (see ``_stamp_classification_colors``), so a new
+    category keeps the color staff see in QGIS instead of a server default.
+    """
+    field = classification_field(dataset)
+    if field is None:
+        return
+    if dataset == "parcels":
+        _apply_parcel_outline(layer)
+        return
+    fields = layer.fields()
+    if fields.indexFromName(field) < 0 or \
+            fields.indexFromName("classification_color") < 0:
+        return
+    colors = {}
+    for feature in layer.getFeatures():
+        name = feature[field]
+        color = feature["classification_color"]
+        if _is_null(name) or _is_null(color) or name in colors:
+            continue
+        colors[name] = str(color)
+    if not colors:
+        return
+    categories = []
+    for name, color in colors.items():
+        symbol = QgsFillSymbol.createSimple({
+            "color": color, "outline_color": "#000000", "outline_width": "0.2",
+        })
+        categories.append(QgsRendererCategory(name, symbol, str(name)))
+    layer.setRenderer(QgsCategorizedSymbolRenderer(field, categories))
+    layer.triggerRepaint()
+
+
+def _apply_parcel_outline(layer):
+    """Draw every parcel with no fill and a black-cased orange boundary."""
+    symbol = QgsFillSymbol()
+    symbol.deleteSymbolLayer(0)
+    for color, width in (("#202020", "0.9"), ("#f97316", "0.5")):
+        outline = QgsSimpleFillSymbolLayer.create({
+            "color": "0,0,0,0",
+            "outline_color": color,
+            "outline_width": width,
+            "outline_style": "solid",
+        })
+        outline.setBrushStyle(Qt.NoBrush)
+        symbol.appendSymbolLayer(outline)
+    layer.setRenderer(QgsSingleSymbolRenderer(symbol))
+    layer.triggerRepaint()
+
+
+def _symbol_color(symbol, outline):
+    """The representative hex color of a category symbol (outline or fill)."""
+    if symbol is None:
+        return None
+    if outline and symbol.symbolLayerCount():
+        stroke = symbol.symbolLayer(0).strokeColor()
+        if stroke.isValid():
+            return stroke.name()
+    return symbol.color().name()
+
+
+BUSINESS_MARKERS_DIR = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "resources", "business_markers",
+)
+
+
+def apply_business_markers(layer):
+    """Show business permits as per-category pin markers, matching the web map.
+
+    Each category draws with its bundled SVG marker (colored to the same palette
+    as Central Hub), so staff recognize categories at a glance and a newly drawn
+    permit picks up its marker as soon as its category is chosen.
+    """
+    if layer.fields().indexFromName("category") < 0:
+        return
+    categories = []
+    for code in business_categories():
+        path = os.path.join(BUSINESS_MARKERS_DIR, code + ".svg")
+        if not os.path.exists(path):
+            continue
+        svg = QgsSvgMarkerSymbolLayer(path)
+        svg.setSize(7)
+        symbol = QgsMarkerSymbol()
+        symbol.changeSymbolLayer(0, svg)
+        categories.append(QgsRendererCategory(code, symbol, code.title()))
+    if not categories:
+        return
+    layer.setRenderer(QgsCategorizedSymbolRenderer("category", categories))
+    layer.triggerRepaint()
+
+
+def _classification_colors(layer, field, outline=False):
+    """Map each category value to its categorized-renderer color (hex)."""
+    renderer = layer.renderer()
+    if not isinstance(renderer, QgsCategorizedSymbolRenderer):
+        return {}
+    if renderer.classAttribute() != field:
+        return {}
+    colors = {}
+    for category in renderer.categories():
+        color = _symbol_color(category.symbol(), outline)
+        if color:
+            colors[category.value()] = color
+    return colors
+
+
+def _stamp_classification_colors(layer, features):
+    """Attach each feature's QGIS category color as ``classification_color``.
+
+    This is how "QGIS owns the color" works for a save: whatever color a zone is
+    drawn with in QGIS is the color sent back, so the server can persist that
+    category's color in Postgres instead of falling back to a default.
+    """
+    dataset = layer.customProperty("gis-sync/dataset")
+    field = classification_field(dataset)
+    if field is None:
+        return
+    colors = _classification_colors(
+        layer, field, outline=dataset in OUTLINE_CATEGORY_DATASETS
+    )
+    if not colors:
+        return
+    for feature in features:
+        props = feature.get("properties") or {}
+        color = colors.get(props.get(field))
+        if color:
+            props["classification_color"] = color
+        feature["properties"] = props
+
+
 def collect_features(layer, selected_only=False):
     """Export a QGIS layer's features as EPSG:4326 GeoJSON for submission.
 
@@ -246,7 +479,9 @@ def collect_features(layer, selected_only=False):
         )
     field_names = [field.name() for field in layer.fields()]
     iterator = layer.getSelectedFeatures() if selected_only else layer.getFeatures()
-    return [_feature_geojson(feature, field_names, transform) for feature in iterator]
+    features = [_feature_geojson(feature, field_names, transform) for feature in iterator]
+    _stamp_classification_colors(layer, features)
+    return features
 
 
 def _layer_transform(layer):

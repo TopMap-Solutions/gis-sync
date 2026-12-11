@@ -1,12 +1,12 @@
 [general]
 name=Central Hub GIS Sync
-description=Load Central Hub spatial data in QGIS and save authorized edits for review.
-version=0.2.0
+description=Load Central Hub spatial data in QGIS and save authorized edits as new versions.
+version=0.5.0
 qgisMinimumVersion=3.0
 icon=icon.svg
 author=TopMap Solutions
 email=
-about=Load published parcels, land use plans, buildings, hazards, and business permit locations into QGIS. When Central Hub permits it, authorized staff can send edits back as drafts for review; the plugin never publishes data.
+about=Load published parcels, land use plans, buildings, hazards, and business permit locations into QGIS. When permitted, authorized staff can save edits and Central Hub publishes the dataset's next version.
 category=Database
 tags=central hub,gis sync,parcels,clup,buildings,hazards,business permits
 experimental=True
@@ -15,13 +15,24 @@ homepage=
 repository=
 tracker=
 changelog=
+    0.5.0
+    - Business permits use Lucide icons and complete non-null dropdown defaults
+    - Internal synchronization IDs are generated and hidden during data entry
+    - Parcels use dual outlines, zoom-dependent PIN labels, and all-data loading
+    0.4.0
+    - Zones, hazards and parcels mirror the web map's per-category colors, and a
+      save carries QGIS colors back so Central Hub adopts them
+    - New zones auto-generate their Zone ID and default to the loaded plan year
+    - Business permits draw as per-category pin markers, matching the web map
+    - "Latest published" shows the real year and version per plan; a plan with no
+      versions shows "No data" instead of loading an empty layer
     0.2.0
     - Land Use & Zoning plan picker on Download: load FLUP, CLUP, or Zoning
       Ordinance one at a time
     - Buildings save incrementally (only edited/added/deleted features), so a
       city-scale layer saves without re-sending every footprint
     - Load barangay boundaries as a read-only violet reference overlay
-    - Save button now uses the upload (arrow-up) icon
+    - Save uses the native QGIS save-edits icon
     - Saving renames the layer to the new published version
     - Saving with no changes no longer uploads an identical version
     - Cycling progress indicator while loading or saving

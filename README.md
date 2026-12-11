@@ -2,7 +2,7 @@
 
 Central Hub GIS Sync is a QGIS plugin for LGU mapping work. Staff can download
 published data from Central Hub, edit it in QGIS, create new layers, and send
-changes back for review.
+changes back as the next published version.
 
 The plugin supports parcels, buildings, CLUP and zoning, hazards, and business
 permit locations. QGIS never connects directly to the Central Hub database.
@@ -10,15 +10,17 @@ Central Hub checks who may view or save each dataset.
 
 ## What staff can do
 
-After signing in, the dock has three tabs:
+After signing in, the dock has four tabs:
 
 - **Download** — choose a dataset and published version, then load it into QGIS.
-- **Save** — choose an edited Central Hub layer and send its changes for review.
+- **Save** — choose an edited Central Hub layer and publish its next version.
 - **Create New** — prepare an empty layer for new records, then draw features
   with the normal QGIS editing tools.
+- **Boundaries** — add the selected LGU's barangay boundaries as a read-only
+  reference layer.
 
-Saving does not publish data immediately. For authorized accounts, Central Hub
-stores the changes as a new draft for server-side review and publication.
+For authorized accounts, Central Hub validates a save and immediately publishes
+it as the dataset's next version.
 
 Some Central Hub installations allow downloads only. In that case, **Save**
 stays unavailable. The server decides which datasets each account may view or
@@ -28,7 +30,7 @@ change.
 
 1. Build the ZIP with `make package`, or obtain the ZIP from your administrator.
 2. In QGIS, open **Plugins > Manage and Install Plugins > Install from ZIP**.
-3. Choose `dist/gis_sync-0.4.0.zip` and enable **Central Hub GIS Sync**.
+3. Choose `dist/gis_sync-0.5.0.zip` and enable **Central Hub GIS Sync**.
 4. Open **Plugins > GIS Sync**.
 5. Enter the approved Central Hub HTTPS address and your staff credentials.
 
@@ -53,7 +55,7 @@ new plugin files.
 2. Choose the dataset type and year.
 3. Create the empty layer.
 4. Add features and complete the QGIS form.
-5. Open **Save** and send the layer to Central Hub for review.
+5. Open **Save**, review the confirmation, and publish the next version.
 
 The forms include the fields needed by each dataset. For example, parcel data
 can include the parcel ID, PIN, tax declaration number, title number, owner or
@@ -68,7 +70,7 @@ remarks.
   project or QGIS settings.
 - Only the non-secret server address is remembered.
 - The plugin checks data before sending it and asks for confirmation first.
-- Central Hub controls review and publication. The plugin cannot publish data.
+- Central Hub validates the save and publishes the next version immediately.
 - Use synthetic records in this repository. Keep real LGU, owner, parcel,
   permit, credential, and token data in the controlled LGU environment.
 
@@ -88,7 +90,7 @@ make test-qgis
 make package
 ```
 
-`make package` runs all tests before creating `dist/gis_sync-0.4.0.zip`. The ZIP
+`make package` runs all tests before creating `dist/gis_sync-0.5.0.zip`. The ZIP
 contains `gis_sync/` as its top-level plugin folder.
 
 For local development, copy or link `gis_sync/` into the active QGIS profile's
@@ -101,7 +103,7 @@ QGIS, so the plugin follows the proxy, certificate, and TLS settings already
 configured in QGIS.
 
 The API provides sign-in, the available dataset list, published features, and—
-for authorized accounts—saving changes as drafts. See
+for authorized accounts—saving changes as new published versions. See
 [User interface](docs/ui.md), [Architecture](docs/architecture.md), and
 [Implementation status](docs/implementation-plan.md) for details.
 
