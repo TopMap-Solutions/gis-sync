@@ -1,0 +1,92 @@
+{
+  "gis_sync/__init__.py": {
+    "mtime": 1796980868.948378,
+    "seen": 1796980982.9694147,
+    "ast_hash": "0f05a093ce0f337f1e00223b36381a65",
+    "semantic_hash": "0f05a093ce0f337f1e00223b36381a65"
+  },
+  "gis_sync/adapters/__init__.py": {
+    "mtime": 1794483110.8856916,
+    "seen": 1796980982.9694283,
+    "ast_hash": "41de65b87ae630838175ae92fd952c04",
+    "semantic_hash": "41de65b87ae630838175ae92fd952c04"
+  },
+  "gis_sync/adapters/api_client.py": {
+    "mtime": 1795690042.8101351,
+    "seen": 1796980982.9694357,
+    "ast_hash": "8b5d7fb53675fc6db3e713cc2201d019",
+    "semantic_hash": "8b5d7fb53675fc6db3e713cc2201d019"
+  },
+  "gis_sync/adapters/layer_loader.py": {
+    "mtime": 1796980919.5945747,
+    "seen": 1796980982.9694405,
+    "ast_hash": "56ff6528d1dddd04c7b95d2119d4b6af",
+    "semantic_hash": "56ff6528d1dddd04c7b95d2119d4b6af"
+  },
+  "gis_sync/core/__init__.py": {
+    "mtime": 1794483110.8857584,
+    "seen": 1796980982.9694452,
+    "ast_hash": "44824d916b081430d95597ddcea203e1",
+    "semantic_hash": "44824d916b081430d95597ddcea203e1"
+  },
+  "gis_sync/core/protocol.py": {
+    "mtime": 1796980919.5955746,
+    "seen": 1796980982.96945,
+    "ast_hash": "29e5f753a159ea527c682c3309acb2ec",
+    "semantic_hash": "29e5f753a159ea527c682c3309acb2ec"
+  },
+  "gis_sync/plugin.py": {
+    "mtime": 1794483737.4125376,
+    "seen": 1796980982.9694548,
+    "ast_hash": "ce0f3d5beee80394763749bd25591eee",
+    "semantic_hash": "ce0f3d5beee80394763749bd25591eee"
+  },
+  "gis_sync/ui/__init__.py": {
+    "mtime": 1794483110.885975,
+    "seen": 1796980982.9694593,
+    "ast_hash": "316627f18f10c3bc9a0e5f7f4f2da766",
+    "semantic_hash": "316627f18f10c3bc9a0e5f7f4f2da766"
+  },
+  "gis_sync/ui/sync_dock.py": {
+    "mtime": 1796980919.5988374,
+    "seen": 1796980982.9694633,
+    "ast_hash": "35e382299362b0aacc089d71dc655c01",
+    "semantic_hash": "35e382299362b0aacc089d71dc655c01"
+  },
+  "tests/__init__.py": {
+    "mtime": 1794483110.8846283,
+    "seen": 1796980982.9694676,
+    "ast_hash": "68b329da9893e34099c7d8ad5cb9c940",
+    "semantic_hash": "68b329da9893e34099c7d8ad5cb9c940"
+  },
+  "tests/qgis/__init__.py": {
+    "mtime": 1794483110.8852072,
+    "seen": 1796980982.9694715,
+    "ast_hash": "68b329da9893e34099c7d8ad5cb9c940",
+    "semantic_hash": "68b329da9893e34099c7d8ad5cb9c940"
+  },
+  "tests/qgis/test_qgis_integration.py": {
+    "mtime": 1796980919.6001527,
+    "seen": 1796980982.9694767,
+    "ast_hash": "d816f8750324be7f5760501ec2caf35c",
+    "semantic_hash": "d816f8750324be7f5760501ec2caf35c"
+  },
+  "tests/unit/__init__.py": {
+    "mtime": 1794483110.8852708,
+    "seen": 1796980982.9694812,
+    "ast_hash": "68b329da9893e34099c7d8ad5cb9c940",
+    "semantic_hash": "68b329da9893e34099c7d8ad5cb9c940"
+  },
+  "tests/unit/test_plugin_metadata.py": {
+    "mtime": 1796980868.9573781,
+    "seen": 1796980982.9694853,
+    "ast_hash": "a7707deef2f7cb253cfc3289139861f9",
+    "semantic_hash": "a7707deef2f7cb253cfc3289139861f9"
+  },
+  "tests/unit/test_protocol.py": {
+    "mtime": 1796980919.601178,
+    "seen": 1796980982.9694898,
+    "ast_hash": "5652241660ba597e5836c36a23d79519",
+    "semantic_hash": "5652241660ba597e5836c36a23d79519"
+  }
+}
