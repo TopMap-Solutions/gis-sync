@@ -1,7 +1,7 @@
 [general]
 name=Central Hub GIS Sync
 description=Load Central Hub spatial data in QGIS and save authorized edits as new versions.
-version=0.6.0
+version=0.7.5
 qgisMinimumVersion=3.0
 icon=icon.svg
 author=TopMap Solutions
@@ -15,6 +15,31 @@ homepage=
 repository=
 tracker=
 changelog=
+    0.7.5
+    - Standardize the hazard category label as Landslide everywhere
+    0.7.4
+    - Classification management is separated into Land Use & Zoning,
+      Hazards, and Business Permits families with family-specific banks
+    0.7.3
+    - Blank Zone Name values inherit the selected classification bank's
+      standard name for FLUP, CLUP, and Zoning uploads
+    0.7.2
+    - Hazard downloads and new layers include a hazard-category picker for
+      Flood, Landslide, Storm Surge, and Ground Shaking
+    0.7.1
+    - Parcels with a blank barangay inherit the selected parcel save barangay;
+      explicitly conflicting barangays remain blocked
+    0.7.0
+    - Hazard styling is nested by model/category, with Flood, Landslide, Storm
+      Surge, and Ground Shaking containing their susceptibility classifications
+    0.6.2
+    - QGIS ValueMap widgets now use the native map-list configuration, so
+      classification-bank and other controlled choices populate in real forms
+    0.6.1
+    - FLUP, CLUP, and Zoning feature forms use the matching Central Hub
+      classification bank as an attribute-form and table dropdown
+    - Dataset identifiers are hidden and assigned by Central Hub for new features
+    - Parcel and building owner names may be completed later
     0.5.0
     - Business permits use Lucide icons and complete non-null dropdown defaults
     - Internal synchronization IDs are generated and hidden during data entry

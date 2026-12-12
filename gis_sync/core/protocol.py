@@ -60,13 +60,17 @@ WRITABLE_FIELDS = {
     ),
 }
 REQUIRED_FIELDS = {
-    "parcels": ("parcel_id", "owner_name", "barangay_name", "year"),
-    "buildings": ("building_id", "owner_name", "barangay_name", "year"),
-    "clup": ("zone_id", "zone_name", "year"),
-    "hazards": ("hazard_id", "hazard_type", "year"),
+    "parcels": ("year",),
+    "buildings": ("barangay_name", "year"),
+    "clup": ("year",),
+    "hazards": ("hazard_type", "year"),
     "business_permits": (
-        "account_number", "registered_name", "barangay_name", "address_line"
+        "registered_name", "barangay_name", "address_line"
     ),
+}
+IDENTITY_FIELDS = {
+    "parcels": "parcel_id", "buildings": "building_id", "clup": "zone_id",
+    "hazards": "hazard_id", "business_permits": "account_number",
 }
 NON_NEGATIVE_FIELDS = {
     "parcels": ("area_sqm", "assessed_value", "year"),
@@ -79,12 +83,7 @@ NON_NEGATIVE_FIELDS = {
 # Datasets whose stable identifier is an internal code the plugin may generate,
 # with the short prefix to use. Datasets absent here (e.g. ``parcels``) carry a
 # real external identifier that must be typed, so they are never auto-filled.
-AUTO_IDENTIFIER_PREFIX = {
-    "clup": "ZN",
-    "buildings": "BLDG",
-    "hazards": "HZ",
-    "business_permits": "BUS",
-}
+AUTO_IDENTIFIER_PREFIX = {}
 
 # Datasets whose zones are colored per category, with the attribute that names the
 # category. On load the plugin colors by it (mirroring the web map); on save the
@@ -113,7 +112,7 @@ FIELD_DEFINITIONS = {
         ("pin", "Property Index Number (PIN)", "text", False),
         ("arp_no", "ARP / Tax Declaration No.", "text", False),
         ("title_no", "Title No.", "text", False),
-        ("owner_name", "Owner / Administrator", "text", True),
+        ("owner_name", "Owner / Administrator", "text", False),
         ("barangay_name", "Barangay", "text", True),
         ("land_use", "Actual Land Use", "choice", False),
         ("classification", "Property Classification", "choice", False),
@@ -132,7 +131,7 @@ FIELD_DEFINITIONS = {
     "clup": (
         ("zone_id", "Zone ID", "text", True),
         ("zone_code", "Zone Code", "text", False),
-        ("zone_name", "Zone Name", "text", True),
+        ("zone_name", "Zone Name", "text", False),
         ("classification", "Classification", "choice", False),
         ("ordinance_no", "Ordinance No.", "text", False),
         ("year", "Plan Year", "integer", True),
@@ -477,6 +476,20 @@ def zoning_plan_types(capabilities):
     return result
 
 
+def hazard_categories(capabilities):
+    """Return hazard model/category choices advertised by Central Hub."""
+    if not isinstance(capabilities, dict):
+        return []
+    hazards = capabilities.get("hazards")
+    rows = hazards.get("categories") if isinstance(hazards, dict) else None
+    if not isinstance(rows, list):
+        return []
+    return [
+        (str(row["id"]), str(row.get("label") or row["id"]))
+        for row in rows if isinstance(row, dict) and row.get("id")
+    ]
+
+
 def parcel_barangays(capabilities):
     """Barangay names the server offers for parcel drawing (barangay mode)."""
     if not isinstance(capabilities, dict):
@@ -602,25 +615,27 @@ def build_submission(dataset, base_revision, features, note="", barangay=None,
             raise ProtocolError("Version year must be a whole number.")
         if year < 1900 or year > 2200:
             raise ProtocolError("Version year must be between 1900 and 2200.")
-    identity_field = REQUIRED_FIELDS[dataset][0]
+    identity_field = IDENTITY_FIELDS[dataset]
     validated = []
     seen_ids = set()
     for feature in features:
         clean = validate_feature(dataset, feature, choices=choices)
         if dataset == "parcels" and not city_mode:
             feature_barangay = clean["properties"].get("barangay_name", "").strip()
-            if feature_barangay != barangay.strip():
+            if feature_barangay and feature_barangay != barangay.strip():
                 raise ProtocolError(
                     "Every parcel must belong to the selected barangay '{0}'.".format(
                         barangay.strip()
                     )
                 )
+            clean["properties"]["barangay_name"] = barangay.strip()
         identity = clean["properties"].get(identity_field)
-        if identity in seen_ids:
+        if identity and identity in seen_ids:
             raise ProtocolError(
                 "Duplicate {0} '{1}' in this submission.".format(identity_field, identity)
             )
-        seen_ids.add(identity)
+        if identity:
+            seen_ids.add(identity)
         validated.append(clean)
     payload = {
         "mode": SUBMISSION_MODE,
@@ -697,18 +712,19 @@ def build_diff_submission(dataset, base_revision, added, updated, deleted, note=
     """
     if dataset not in WRITABLE_FIELDS:
         raise ProtocolError("Dataset '{0}' is not writable.".format(dataset))
-    identity_field = REQUIRED_FIELDS[dataset][0]
+    identity_field = IDENTITY_FIELDS[dataset]
     seen = set()
     clean_added, clean_updated = [], []
     for group, out in ((added or [], clean_added), (updated or [], clean_updated)):
         for feature in group:
             clean = validate_feature(dataset, feature)
             identity = clean["properties"].get(identity_field)
-            if identity in seen:
+            if identity and identity in seen:
                 raise ProtocolError(
                     "Duplicate {0} '{1}' in this save.".format(identity_field, identity)
                 )
-            seen.add(identity)
+            if identity:
+                seen.add(identity)
             out.append(clean)
     clean_deleted, seen_deleted = [], set()
     for value in deleted or []:
@@ -731,8 +747,7 @@ def build_diff_submission(dataset, base_revision, added, updated, deleted, note=
 
 def identity_field(dataset):
     """The stable identifier field for a dataset (e.g. ``building_id``)."""
-    fields = REQUIRED_FIELDS.get(dataset)
-    return fields[0] if fields else None
+    return IDENTITY_FIELDS.get(dataset)
 
 
 def revision_year(revision):

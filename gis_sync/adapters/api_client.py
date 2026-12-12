@@ -107,12 +107,14 @@ class CentralHubClient(object):
         )
 
     def features(self, dataset, revision="current", cursor=None, limit=5000,
-                 barangay=None, plan_type=None):
+                 barangay=None, plan_type=None, hazard_category=None):
         query = {"revision": revision, "cursor": cursor, "limit": limit, "crs": "EPSG:4326"}
         if barangay:
             query["barangay"] = barangay
         if plan_type:
             query["plan_type"] = plan_type
+        if hazard_category:
+            query["hazard_category"] = hazard_category
         return self._request(
             "GET", "/api/v1/datasets/{0}/features/".format(dataset),
             query=query,

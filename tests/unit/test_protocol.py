@@ -225,6 +225,12 @@ class SubmissionProtocolTest(unittest.TestCase):
         with self.assertRaises(ProtocolError):
             validate_feature("parcels", _parcel_feature(year=1800))
 
+    def test_clup_zone_name_may_be_blank_for_backend_classification_default(self):
+        feature = _clup_feature()
+        feature["properties"]["zone_name"] = ""
+        clean = validate_feature("clup", feature)
+        self.assertNotIn("zone_name", clean["properties"])
+
     def test_parcel_submission_keeps_ready_columns_and_strips_lineage(self):
         payload = build_submission(
             "parcels", "parcels:12",
@@ -246,6 +252,17 @@ class SubmissionProtocolTest(unittest.TestCase):
                 "parcels", "current", [_parcel_feature(barangay_name="Beta")],
                 barangay="Alpha",
             )
+
+    def test_parcel_submission_stamps_blank_feature_barangay_from_save_scope(self):
+        feature = _parcel_feature()
+        feature["properties"]["barangay_name"] = ""
+        payload = build_submission(
+            "parcels", "current", [feature], barangay="Apokon"
+        )
+        self.assertEqual(
+            "Apokon",
+            payload["features"]["features"][0]["properties"]["barangay_name"],
+        )
 
     def test_business_permit_codes_and_lifecycle_years_are_validated(self):
         clean = validate_feature(
@@ -283,7 +300,7 @@ class SubmissionProtocolTest(unittest.TestCase):
         with self.assertRaises(ProtocolError):
             validate_feature("buildings", missing_geom)
         with self.assertRaises(ProtocolError):
-            validate_feature("buildings", _building_feature(owner_name=""))
+            validate_feature("buildings", _building_feature(barangay_name=""))
 
     def test_validate_feature_rejects_negative_numbers(self):
         with self.assertRaises(ProtocolError):
@@ -418,6 +435,20 @@ class SubmissionProtocolTest(unittest.TestCase):
             zoning_plan_types(caps),
         )
 
+    def test_hazard_categories_read_from_capabilities(self):
+        from gis_sync.core.protocol import hazard_categories
+
+        self.assertEqual([], hazard_categories({}))
+        caps = {"hazards": {"categories": [
+            {"id": "flood", "label": "Flood"},
+            {"id": "landslide", "label": "Landslide"},
+            {"label": "missing id"},
+        ]}}
+        self.assertEqual(
+            [("flood", "Flood"), ("landslide", "Landslide")],
+            hazard_categories(caps),
+        )
+
     def test_boundaries_capability_reports_availability_and_color(self):
         self.assertEqual((False, DEFAULT_BOUNDARY_COLOR), boundaries_capability({}))
         self.assertEqual(
@@ -467,18 +498,9 @@ class SubmissionProtocolTest(unittest.TestCase):
         self.assertIsNone(revision_year(None))
 
     def test_identifier_default_expression(self):
-        # clup uses an internal id, so it is auto-generated with its prefix.
-        expression = identifier_default_expression("clup")
-        self.assertIsNotNone(expression)
-        self.assertIn("'ZN-'", expression)
-        self.assertIn("uuid()", expression)
-        # parcels carry an external cadastral id and must never be auto-filled.
-        self.assertIsNone(identifier_default_expression("parcels"))
-        for dataset, prefix in (
-            ("buildings", "BLDG"), ("hazards", "HZ"),
-            ("business_permits", "BUS"),
-        ):
-            self.assertIn("'{0}-'".format(prefix), identifier_default_expression(dataset))
+        for dataset in ("parcels", "buildings", "clup", "hazards",
+                        "business_permits"):
+            self.assertIsNone(identifier_default_expression(dataset))
 
     def test_build_diff_submission_shapes_added_updated_deleted(self):
         payload = build_diff_submission(

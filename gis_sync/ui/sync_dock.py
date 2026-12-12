@@ -61,6 +61,7 @@ from ..core.protocol import (
     features_fingerprint,
     revision_year,
     field_options,
+    hazard_categories,
     is_allowed_server_url,
     merge_feature_pages,
     normalize_catalog,
@@ -161,8 +162,11 @@ class GisSyncDock(QDockWidget):
         self.parcel_drawing_mode = PARCEL_MODE_BARANGAY
         self.parcel_barangays = []
         self.zoning_plan_types = []
+        self.hazard_categories = []
         self.field_options = {}
         self.classification_rows = []
+        self.classification_terms_by_bank = {}
+        self.classification_banks = []
         self.active_layer_id = None
         # Per-layer {feature id: stable identity} captured at edit start, so an
         # incremental (diff) save can name features deleted during the edit.
@@ -514,6 +518,17 @@ class GisSyncDock(QDockWidget):
         classifications_layout = QVBoxLayout(classifications)
         classifications_layout.setContentsMargins(8, 8, 8, 8)
         classifications_layout.setSpacing(5)
+        self.classification_family_combo = QComboBox()
+        self.classification_family_combo.addItem("Land Use & Zoning", "zoning")
+        self.classification_family_combo.addItem("Hazards", "hazards")
+        self.classification_family_combo.addItem("Business Permits", "business_permits")
+        self.classification_family_combo.currentIndexChanged.connect(
+            self._classification_family_changed
+        )
+        self._add_field(
+            classifications_layout, "Classification family",
+            self.classification_family_combo,
+        )
         self.classification_bank_combo = QComboBox()
         self.classification_bank_combo.currentIndexChanged.connect(
             self.refresh_classifications
@@ -747,6 +762,7 @@ class GisSyncDock(QDockWidget):
             self.parcel_drawing_mode = parcel_drawing_mode(capabilities)
             self.parcel_barangays = parcel_barangays(capabilities)
             self.zoning_plan_types = zoning_plan_types(capabilities)
+            self.hazard_categories = hazard_categories(capabilities)
             self.field_options = dict(
                 (dataset, field_options(capabilities, dataset))
                 for dataset in capabilities["datasets"]
@@ -799,8 +815,11 @@ class GisSyncDock(QDockWidget):
         self.parcel_drawing_mode = PARCEL_MODE_BARANGAY
         self.parcel_barangays = []
         self.zoning_plan_types = []
+        self.hazard_categories = []
         self.field_options = {}
         self.classification_rows = []
+        self.classification_terms_by_bank = {}
+        self.classification_banks = []
         self.classification_bank_combo.clear()
         self.classification_table.setRowCount(0)
         self._refresh_create_plan()
@@ -829,16 +848,81 @@ class GisSyncDock(QDockWidget):
         self.login_section.show()
 
     def _load_classification_banks(self):
-        self.classification_bank_combo.blockSignals(True)
-        self.classification_bank_combo.clear()
         try:
             payload = self.client.classifications()
+            self.classification_terms_by_bank = {}
+            for row in payload.get("classifications", []):
+                bank = row.get("bank")
+                if bank:
+                    self.classification_terms_by_bank.setdefault(bank, []).append(row)
+            self.classification_banks = []
             for bank in payload.get("banks", []):
-                self.classification_bank_combo.addItem(bank.get("label"), bank.get("id"))
+                if bank.get("id") != "hazards":
+                    self.classification_banks.append(bank)
+            # The API stores hazard terms in one compatibility bank, while the
+            # UI presents the real hazard models as separate nested banks.
+            for category_id, label in self.hazard_categories:
+                self.classification_banks.append({
+                    "id": "hazards:" + category_id,
+                    "label": label,
+                })
         except ApiError as exc:
             self._message(str(exc), Qgis.Warning)
-        finally:
-            self.classification_bank_combo.blockSignals(False)
+            self.classification_banks = []
+        self._classification_family_changed()
+
+    @staticmethod
+    def _classification_family(bank_id):
+        if bank_id in ("flup", "clup", "zoning"):
+            return "zoning"
+        if str(bank_id or "").startswith("hazards:"):
+            return "hazards"
+        return bank_id
+
+    @staticmethod
+    def _classification_api_bank(bank_id):
+        return "hazards" if str(bank_id or "").startswith("hazards:") else bank_id
+
+    @staticmethod
+    def _hazard_term_category(row):
+        code = str(row.get("code") or "").lower()
+        if code.startswith("flood-"):
+            return "flood"
+        if code.startswith("lsl-") or code.startswith("landslide-"):
+            return "landslide"
+        if code.startswith("ss-") or code.startswith("storm-surge-"):
+            return "storm_surge"
+        if code.startswith("gs-") or code.startswith("ground-shaking-"):
+            return "ground_shaking"
+        return None
+
+    @staticmethod
+    def _classification_code_for_bank(bank_id, code):
+        text = str(code or "").strip()
+        if not str(bank_id or "").startswith("hazards:"):
+            return text
+        category = str(bank_id).split(":", 1)[1]
+        prefixes = {
+            "flood": "flood-", "landslide": "lsl-",
+            "storm_surge": "ss-", "ground_shaking": "gs-",
+        }
+        prefix = prefixes.get(category, "")
+        return text if text.lower().startswith(prefix) else prefix + text
+
+    def _classification_family_changed(self, *_args):
+        """Show only banks belonging to the selected domain family."""
+        family = self.classification_family_combo.currentData()
+        previous = self.classification_bank_combo.currentData()
+        self.classification_bank_combo.blockSignals(True)
+        self.classification_bank_combo.clear()
+        for bank in self.classification_banks:
+            bank_id = bank.get("id")
+            if self._classification_family(bank_id) == family:
+                self.classification_bank_combo.addItem(bank.get("label"), bank_id)
+        index = self.classification_bank_combo.findData(previous)
+        if index >= 0:
+            self.classification_bank_combo.setCurrentIndex(index)
+        self.classification_bank_combo.blockSignals(False)
         self.refresh_classifications()
 
     def refresh_classifications(self, *_args):
@@ -848,8 +932,17 @@ class GisSyncDock(QDockWidget):
         if not bank:
             return
         try:
-            payload = self.client.classifications(bank=bank)
+            payload = self.client.classifications(
+                bank=self._classification_api_bank(bank)
+            )
             self.classification_rows = payload.get("classifications", [])
+            if str(bank).startswith("hazards:"):
+                category = str(bank).split(":", 1)[1]
+                self.classification_rows = [
+                    row for row in self.classification_rows
+                    if self._hazard_term_category(row) == category
+                ]
+            self.classification_terms_by_bank[bank] = list(self.classification_rows)
             self.classification_table.setRowCount(len(self.classification_rows))
             for row_index, row in enumerate(self.classification_rows):
                 values = (row.get("code"), row.get("name"), row.get("color"))
@@ -890,9 +983,16 @@ class GisSyncDock(QDockWidget):
     def save_classification(self):
         if self.client is None:
             return
+        selected_bank = self.classification_bank_combo.currentData()
         payload = {
-            "bank": self.classification_bank_combo.currentData(),
-            "code": self.classification_code_edit.text().strip(),
+            "bank": self._classification_api_bank(
+                selected_bank
+            ),
+            "code": self._classification_code_for_bank(
+                selected_bank,
+                self.classification_code_edit.text().strip()
+                or self.classification_name_edit.text().strip(),
+            ),
             "name": self.classification_name_edit.text().strip(),
             "color": self.classification_color_edit.text().strip(),
         }
@@ -932,8 +1032,14 @@ class GisSyncDock(QDockWidget):
         try:
             with open(filename, "r", newline="", encoding="utf-8-sig") as stream:
                 rows = list(csv.DictReader(stream))
+            selected_bank = self.classification_bank_combo.currentData()
             for row in rows:
-                row["bank"] = row.get("bank") or self.classification_bank_combo.currentData()
+                row["bank"] = row.get("bank") or self._classification_api_bank(
+                    selected_bank
+                )
+                row["code"] = self._classification_code_for_bank(
+                    selected_bank, row.get("code") or row.get("name")
+                )
             result = self.client.import_classifications(rows)
             self.refresh_classifications()
             self._message("Imported {0} new and {1} updated classifications.".format(result.get("created", 0), result.get("updated", 0)))
@@ -1033,23 +1139,34 @@ class GisSyncDock(QDockWidget):
         self._reload_download_versions(dataset_id)
 
     def _refresh_download_plan(self, dataset_id):
-        """Show the plan picker (FLUP / CLUP / Zoning Ordinance) for clup."""
-        show = dataset_id == "clup" and bool(self.zoning_plan_types)
+        """Show the plan/category picker for zoning and hazard layers."""
+        options = (
+            self.zoning_plan_types if dataset_id == "clup"
+            else self.hazard_categories if dataset_id == "hazards" else []
+        )
+        show = bool(options)
         if show:
             current = self.download_plan_combo.currentData()
             self.download_plan_combo.blockSignals(True)
             self.download_plan_combo.clear()
-            for plan_id, label in self.zoning_plan_types:
+            for plan_id, label in options:
                 self.download_plan_combo.addItem(label, plan_id)
             index = self.download_plan_combo.findData(current)
             if index >= 0:
                 self.download_plan_combo.setCurrentIndex(index)
             self.download_plan_combo.blockSignals(False)
+            label = self.download_plan_field.layout().itemAt(0).widget()
+            label.setText("Plan" if dataset_id == "clup" else "Hazard category")
         self.download_plan_field.setVisible(show)
 
     def _download_plan_type(self):
         """The selected plan type on Download, or None when not applicable."""
         if self.dataset_combo.currentData() == "clup" and self.zoning_plan_types:
+            return self.download_plan_combo.currentData()
+        return None
+
+    def _download_hazard_category(self):
+        if self.dataset_combo.currentData() == "hazards" and self.hazard_categories:
             return self.download_plan_combo.currentData()
         return None
 
@@ -1112,6 +1229,7 @@ class GisSyncDock(QDockWidget):
         """Fetch the dataset's year/version history for the Download pickers."""
         barangay = self._download_barangay()
         plan_type = self._download_plan_type()
+        hazard_category = self._download_hazard_category()
         self._versions = []
         if self.client is not None and self._download_all_parcels():
             # Parcel versions are published independently per barangay.  A
@@ -1246,6 +1364,7 @@ class GisSyncDock(QDockWidget):
             revision = "current"
         barangay = self._download_barangay()
         plan_type = self._download_plan_type()
+        hazard_category = self._download_hazard_category()
         self.load_button.setEnabled(False)
         self._begin_busy("Loading {0}…".format(dataset))
         try:
@@ -1255,6 +1374,7 @@ class GisSyncDock(QDockWidget):
                 page = self.client.features(
                     dataset, revision=revision, cursor=cursor, barangay=barangay,
                     plan_type=plan_type,
+                    hazard_category=hazard_category,
                 )
                 pages.append(page)
                 _features, cursor = feature_page(page)
@@ -1263,10 +1383,14 @@ class GisSyncDock(QDockWidget):
             collection = merge_feature_pages(pages)
             # clup has no barangay, so the plan label fills the name's suffix.
             plan_label = dict(self.zoning_plan_types).get(plan_type) if plan_type else None
-            name = self._layer_display_name(dataset, revision, barangay or plan_label)
+            hazard_label = dict(self.hazard_categories).get(hazard_category) if hazard_category else None
+            name = self._layer_display_name(
+                dataset, revision, barangay or plan_label or hazard_label
+            )
             layer = load_feature_collection(
                 name, collection, dataset=dataset,
                 choices=self.field_options.get(dataset),
+                classifications=self._layer_classifications(dataset, plan_type),
             )
             layer.setCustomProperty("gis-sync/dataset", dataset)
             layer.setCustomProperty("gis-sync/revision", str(revision))
@@ -1281,6 +1405,8 @@ class GisSyncDock(QDockWidget):
             if plan_type:
                 # Remember which plan layer this is (FLUP / CLUP / Zoning).
                 layer.setCustomProperty("gis-sync/plan_type", plan_type)
+            if hazard_category:
+                layer.setCustomProperty("gis-sync/hazard_category", hazard_category)
             # A new feature drawn on this loaded version defaults to the same plan
             # year, and (for datasets like clup) auto-generates its required id,
             # so the attribute form no longer opens on NULL required fields.
@@ -1399,19 +1525,25 @@ class GisSyncDock(QDockWidget):
         self._refresh_create_plan()
 
     def _refresh_create_plan(self):
-        """Show the plan picker (FLUP / CLUP / Zoning) only for the clup dataset."""
+        """Show the plan/category picker for zoning and hazard layers."""
         dataset = self.create_dataset_combo.currentData() or "parcels"
-        show = dataset == "clup" and bool(self.zoning_plan_types)
+        options = (
+            self.zoning_plan_types if dataset == "clup"
+            else self.hazard_categories if dataset == "hazards" else []
+        )
+        show = bool(options)
         if show:
             current = self.create_plan_combo.currentData()
             self.create_plan_combo.blockSignals(True)
             self.create_plan_combo.clear()
-            for plan_id, label in self.zoning_plan_types:
+            for plan_id, label in options:
                 self.create_plan_combo.addItem(label, plan_id)
             index = self.create_plan_combo.findData(current)
             if index >= 0:
                 self.create_plan_combo.setCurrentIndex(index)
             self.create_plan_combo.blockSignals(False)
+            label = self.create_plan_field.layout().itemAt(0).widget()
+            label.setText("Plan" if dataset == "clup" else "Hazard category")
         self.create_plan_field.setVisible(show)
 
     def _create_plan_type(self):
@@ -1419,6 +1551,28 @@ class GisSyncDock(QDockWidget):
         if self.create_dataset_combo.currentData() == "clup" and self.zoning_plan_types:
             return self.create_plan_combo.currentData()
         return None
+
+    def _create_hazard_category(self):
+        if self.create_dataset_combo.currentData() == "hazards" and self.hazard_categories:
+            return self.create_plan_combo.currentData()
+        return None
+
+    def _layer_classifications(self, dataset, plan_type=None):
+        """Return the active plan bank for QGIS's classification dropdown."""
+        if self.client is None or dataset != "clup":
+            return []
+        bank = plan_type or "clup"
+        cached = self.classification_terms_by_bank.get(bank)
+        if cached:
+            return list(cached)
+        try:
+            payload = self.client.classifications(bank=bank)
+            rows = payload.get("classifications", [])
+            self.classification_terms_by_bank[bank] = list(rows)
+            return rows
+        except ApiError as exc:
+            self._message(str(exc), Qgis.Warning)
+            return []
 
     def _refresh_create_barangay(self):
         """Show the barangay picker only for parcels in barangay mode."""
@@ -1452,9 +1606,12 @@ class GisSyncDock(QDockWidget):
         ):
             barangay = self.create_barangay_combo.currentData()
         plan_type = self._create_plan_type()
+        hazard_category = self._create_hazard_category()
         layer = create_empty_dataset_layer(
             dataset, year=year, barangay=barangay, plan_type=plan_type,
+            hazard_category=hazard_category,
             choices=self.field_options.get(dataset),
+            classifications=self._layer_classifications(dataset, plan_type),
         )
         self.active_layer_id = layer.id()
         self._activate_layer(layer)

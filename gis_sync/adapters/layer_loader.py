@@ -18,6 +18,7 @@ from qgis.core import (
     QgsFillSymbol,
     QgsMarkerSymbol,
     QgsRendererCategory,
+    QgsRuleBasedRenderer,
     QgsSingleSymbolRenderer,
     QgsSimpleFillSymbolLayer,
     QgsSvgMarkerSymbolLayer,
@@ -53,8 +54,13 @@ def _field_type(value):
     return QVariant.String
 
 
+def _value_map_config(options):
+    """Return the config shape QGIS's real ValueMap widget consumes."""
+    return {"map": [{str(label): str(value)} for label, value in options]}
+
+
 def load_feature_collection(name, collection, dataset=None, default_geometry="None",
-                            choices=None):
+                            choices=None, classifications=None):
     features = collection.get("features", [])
     geometry_name = default_geometry
     for item in features:
@@ -65,6 +71,13 @@ def load_feature_collection(name, collection, dataset=None, default_geometry="No
     layer = QgsVectorLayer("{0}?crs=EPSG:4326".format(geometry_name), name, "memory")
     provider = layer.dataProvider()
     properties = [item.get("properties") or {} for item in features]
+    identity_name = identity_field(dataset)
+    if identity_name:
+        properties = [
+            dict(row, **{identity_name: item.get("id")})
+            if not row.get(identity_name) and item.get("id") else row
+            for item, row in zip(features, properties)
+        ]
     schema = dataset_fields(dataset)
     schema_keys = [item[0] for item in schema]
     discovered = sorted(set(key for row in properties for key in row))
@@ -86,7 +99,10 @@ def load_feature_collection(name, collection, dataset=None, default_geometry="No
     ])
     layer.updateFields()
     if schema:
-        _configure_data_entry(layer, dataset, schema, choices or field_options({}, dataset))
+        _configure_data_entry(
+            layer, dataset, schema, choices or field_options({}, dataset),
+            classifications=classifications,
+        )
         schema_names = set(item[0] for item in schema)
         for field in layer.fields():
             if field.name() not in schema_names:
@@ -223,7 +239,8 @@ def apply_edit_defaults(layer, dataset, year=None):
 
 
 def create_empty_dataset_layer(dataset, name=None, year=None, barangay=None,
-                               plan_type=None, choices=None):
+                               plan_type=None, hazard_category=None, choices=None,
+                               classifications=None):
     """Create an editable layer with the dataset contract's geometry and columns.
 
     ``plan_type`` (FLUP / CLUP / Zoning) is stamped for the ``clup`` dataset so a
@@ -239,6 +256,7 @@ def create_empty_dataset_layer(dataset, name=None, year=None, barangay=None,
         dataset=dataset,
         default_geometry="Point" if dataset == "business_permits" else "Polygon",
         choices=choices or field_options({}, dataset),
+        classifications=classifications,
     )
     layer.dataProvider().deleteFeatures([feature.id() for feature in layer.getFeatures()])
     layer.updateExtents()
@@ -262,6 +280,14 @@ def create_empty_dataset_layer(dataset, name=None, year=None, barangay=None,
     if dataset == "clup" and plan_type:
         # Remember which Land Use & Zoning layer this is (FLUP / CLUP / Zoning).
         layer.setCustomProperty("gis-sync/plan_type", plan_type)
+    if dataset == "hazards" and hazard_category:
+        category_index = layer.fields().indexFromName("hazard_type")
+        if category_index >= 0:
+            layer.setDefaultValueDefinition(
+                category_index,
+                QgsDefaultValue("'{0}'".format(hazard_category.replace("'", "''"))),
+            )
+        layer.setCustomProperty("gis-sync/hazard_category", hazard_category)
     # Auto-generate the required stable id for every drawn feature (year is
     # already defaulted above when it was provided).
     apply_edit_defaults(layer, dataset)
@@ -272,7 +298,7 @@ def create_empty_dataset_layer(dataset, name=None, year=None, barangay=None,
     return layer
 
 
-def _configure_data_entry(layer, dataset, schema, choices):
+def _configure_data_entry(layer, dataset, schema, choices, classifications=None):
     """Apply readable aliases and practical QGIS attribute-form widgets."""
     for name, label, kind, required in schema:
         index = layer.fields().indexFromName(name)
@@ -285,22 +311,31 @@ def _configure_data_entry(layer, dataset, schema, choices):
         if name in ("parcel_id", "building_id", "zone_id", "hazard_id",
                     "account_number"):
             layer.setFieldConstraint(index, QgsFieldConstraints.ConstraintUnique)
-        if name == identity_field(dataset) and identifier_default_expression(dataset):
-            # Internal synchronization IDs are generated locally and remain out
-            # of the staff form. Django still generates its actual database PK.
+        if name == identity_field(dataset):
+            # Existing features retain their opaque GeoJSON identity here. New
+            # features leave it blank; Central Hub assigns the UID on acceptance.
             layer.setEditorWidgetSetup(index, QgsEditorWidgetSetup("Hidden", {}))
             continue
         if name == classification_field(dataset):
-            # Team classifications should be consistent without becoming a
-            # closed vocabulary. QGIS suggests values already used in this
-            # loaded layer, while Editable lets staff type a genuinely new
-            # class. Once saved/reloaded it becomes a suggestion for everyone.
-            layer.setEditorWidgetSetup(
-                index, QgsEditorWidgetSetup("UniqueValues", {"Editable": True})
-            )
+            values = [
+                (str(row.get("name")), str(row.get("name")))
+                for row in (classifications or []) if row.get("name")
+            ]
+            if values:
+                layer.setEditorWidgetSetup(
+                    index, QgsEditorWidgetSetup(
+                        "ValueMap", _value_map_config(values)
+                    )
+                )
+            else:
+                layer.setEditorWidgetSetup(
+                    index, QgsEditorWidgetSetup("UniqueValues", {"Editable": True})
+                )
         elif kind == "choice":
-            values = dict((label, value) for value, label in choices.get(name, ()))
-            layer.setEditorWidgetSetup(index, QgsEditorWidgetSetup("ValueMap", values))
+            values = [(label, value) for value, label in choices.get(name, ())]
+            layer.setEditorWidgetSetup(
+                index, QgsEditorWidgetSetup("ValueMap", _value_map_config(values))
+            )
         elif kind == "multiline":
             layer.setEditorWidgetSetup(
                 index, QgsEditorWidgetSetup("TextEdit", {"IsMultiline": True})
@@ -351,6 +386,9 @@ def apply_classification_colors(layer, dataset):
     if dataset == "parcels":
         _apply_parcel_outline(layer)
         return
+    if dataset == "hazards":
+        if _apply_hazard_rules(layer):
+            return
     fields = layer.fields()
     if fields.indexFromName(field) < 0 or \
             fields.indexFromName("classification_color") < 0:
@@ -386,6 +424,55 @@ def apply_classification_colors(layer, dataset):
     categories.append(QgsRendererCategory(None, null_symbol, "Unclassified"))
     layer.setRenderer(QgsCategorizedSymbolRenderer(field, categories))
     layer.triggerRepaint()
+
+
+def _apply_hazard_rules(layer):
+    """Nest susceptibility classifications beneath each hazard category."""
+    fields = layer.fields()
+    required = ("hazard_type", "classification_code", "classification_name",
+                "classification_color")
+    if any(fields.indexFromName(name) < 0 for name in required):
+        return False
+    groups = {}
+    for feature in layer.getFeatures():
+        category = feature["hazard_type"]
+        code = feature["classification_code"]
+        if _is_null(category) or _is_null(code):
+            continue
+        category, code = str(category), str(code)
+        groups.setdefault(category, {})[code] = {
+            "name": str(feature["classification_name"] or code),
+            "color": str(feature["classification_color"] or "#9E9E9E"),
+        }
+    if not groups:
+        return False
+    renderer = QgsRuleBasedRenderer(QgsFillSymbol.createSimple({
+        "color": "#9E9E9E", "outline_color": "#000000", "outline_width": "0.2",
+    }))
+    root = renderer.rootRule()
+    for child in list(root.children()):
+        root.removeChild(child)
+    labels = {
+        "flood": "Flood", "landslide": "Landslide",
+        "storm_surge": "Storm Surge", "ground_shaking": "Ground Shaking / Fault",
+    }
+    for category, classifications in sorted(groups.items()):
+        parent = QgsRuleBasedRenderer.Rule(None, label=labels.get(category, category))
+        for code, item in sorted(classifications.items()):
+            symbol = QgsFillSymbol.createSimple({
+                "color": item["color"], "outline_color": "#000000",
+                "outline_width": "0.2",
+            })
+            expression = '"classification_code" = \'{0}\''.format(
+                code.replace("'", "''")
+            )
+            parent.appendChild(QgsRuleBasedRenderer.Rule(
+                symbol, filterExp=expression, label=item["name"]
+            ))
+        root.appendChild(parent)
+    layer.setRenderer(renderer)
+    layer.triggerRepaint()
+    return True
 
 
 def _apply_parcel_outline(layer):

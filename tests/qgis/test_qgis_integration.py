@@ -116,19 +116,17 @@ class LayerLoaderTest(unittest.TestCase):
         self.assertEqual("Parcel ID *", layer.attributeAlias(parcel_index))
         self.assertEqual("parcels", layer.customProperty("gis-sync/dataset"))
 
-    def test_clup_layer_auto_defaults_zone_id_and_plan_year(self):
+    def test_clup_layer_defaults_plan_year_and_leaves_id_to_backend(self):
         from gis_sync.adapters.layer_loader import apply_edit_defaults
 
         layer = create_empty_dataset_layer("clup")
         apply_edit_defaults(layer, "clup", year=2019)
         zone_index = layer.fields().indexFromName("zone_id")
         year_index = layer.fields().indexFromName("year")
-        # Plan Year defaults to the version year; Zone ID auto-generates so the
-        # required unique id is never left NULL on a drawn feature.
+        # Plan Year defaults to the version year; Central Hub assigns Zone ID.
         self.assertEqual("2019", layer.defaultValueDefinition(year_index).expression())
         zone_expression = layer.defaultValueDefinition(zone_index).expression()
-        self.assertIn("'ZN-'", zone_expression)
-        self.assertTrue(zone_expression)
+        self.assertFalse(zone_expression)
 
     def test_clup_colors_round_trip_from_classification(self):
         from gis_sync.adapters.layer_loader import apply_classification_colors
@@ -222,6 +220,20 @@ class LayerLoaderTest(unittest.TestCase):
         self.assertEqual("UniqueValues", setup.type())
         self.assertTrue(setup.config().get("Editable"))
 
+    def test_classification_bank_populates_value_map_dropdown(self):
+        layer = create_empty_dataset_layer(
+            "clup", plan_type="flup", classifications=[
+                {"code": "protection", "name": "Protection Forest"},
+                {"code": "production", "name": "Production Forest"},
+            ],
+        )
+        index = layer.fields().indexFromName("classification")
+        setup = layer.editorWidgetSetup(index)
+        self.assertEqual("ValueMap", setup.type())
+        self.assertIn(
+            {"Protection Forest": "Protection Forest"}, setup.config()["map"]
+        )
+
     def test_hazard_colors_round_trip_from_hazard_type(self):
         from gis_sync.adapters.layer_loader import apply_classification_colors
 
@@ -246,6 +258,33 @@ class LayerLoaderTest(unittest.TestCase):
         features = collect_features(layer)
         self.assertEqual(
             "#1565c0", features[0]["properties"]["classification_color"].lower()
+        )
+
+    def test_hazard_renderer_nests_classifications_by_category(self):
+        from gis_sync.adapters.layer_loader import apply_classification_colors
+
+        collection = {
+            "type": "FeatureCollection",
+            "features": [{
+                "type": "Feature",
+                "properties": {
+                    "hazard_type": "flood", "severity": 3,
+                    "classification_code": "flood-high",
+                    "classification_name": "Flood — High Susceptibility",
+                    "classification_color": "#1565C0", "year": 2026,
+                },
+                "geometry": {"type": "Polygon", "coordinates": [
+                    [[125, 7], [125, 7.1], [125.1, 7.1], [125, 7]]]},
+            }],
+        }
+        layer = load_feature_collection("Hazards", collection, dataset="hazards")
+        apply_classification_colors(layer, "hazards")
+        root = layer.renderer().rootRule()
+
+        self.assertEqual(["Flood"], [rule.label() for rule in root.children()])
+        self.assertEqual(
+            ["Flood — High Susceptibility"],
+            [rule.label() for rule in root.children()[0].children()],
         )
 
     def test_parcels_use_dual_outline_and_zoomed_pin_labels(self):
@@ -309,13 +348,13 @@ class LayerLoaderTest(unittest.TestCase):
         index = layer.fields().indexFromName("category")
         setup = layer.editorWidgetSetup(index)
         self.assertEqual("ValueMap", setup.type())
-        self.assertEqual("cafe", setup.config()["Cafe or coffee shop"])
+        self.assertIn({"Cafe or coffee shop": "cafe"}, setup.config()["map"])
 
     def test_new_business_hides_generated_identity_and_defaults_dropdowns(self):
         layer = create_empty_dataset_layer("business_permits")
         account = layer.fields().indexFromName("account_number")
         self.assertEqual("Hidden", layer.editorWidgetSetup(account).type())
-        self.assertIn("'BUS-'", layer.defaultValueDefinition(account).expression())
+        self.assertFalse(layer.defaultValueDefinition(account).expression())
         for name, expected in (
             ("ownership_type", "'sole'"), ("office_type", "'main'"),
             ("status", "'active'"), ("category", "'other'"),
@@ -357,15 +396,16 @@ class LayerLoaderTest(unittest.TestCase):
             & QgsFieldConstraints.ConstraintNotNull
         )
 
-    def test_internal_dataset_ids_are_generated_and_hidden(self):
+    def test_internal_dataset_ids_are_backend_generated_and_hidden(self):
         for dataset, field in (
-            ("buildings", "building_id"), ("clup", "zone_id"),
-            ("hazards", "hazard_id"),
+            ("parcels", "parcel_id"), ("buildings", "building_id"),
+            ("clup", "zone_id"), ("hazards", "hazard_id"),
+            ("business_permits", "account_number"),
         ):
             layer = create_empty_dataset_layer(dataset)
             index = layer.fields().indexFromName(field)
             self.assertEqual("Hidden", layer.editorWidgetSetup(index).type())
-            self.assertTrue(layer.defaultValueDefinition(index).expression())
+            self.assertFalse(layer.defaultValueDefinition(index).expression())
 
 
 class FeatureExtractionTest(unittest.TestCase):
@@ -429,7 +469,7 @@ class PluginLifecycleTest(unittest.TestCase):
         self.assertFalse(hasattr(dock, "new_count_label"))
         self.assertEqual("", dock.styleSheet())
         dock._show_lgu_name("Municipality of Example")
-        self.assertEqual("GIS Sync — v0.6.0", dock.product_label.text())
+        self.assertEqual("GIS Sync — v0.7.5", dock.product_label.text())
         self.assertEqual(
             "TopMap Solutions · Municipality of Example",
             dock.vendor_label.text(),
@@ -799,6 +839,66 @@ class PluginLifecycleTest(unittest.TestCase):
         dock.dataset_combo.setCurrentIndex(dock.dataset_combo.findData("buildings"))
         self.assertTrue(dock.download_plan_field.isHidden())
         self.assertIsNone(dock._download_plan_type())
+        dock.cleanup()
+        dock.deleteLater()
+
+    def test_download_category_picker_shows_for_hazards(self):
+        dock = GisSyncDock(self.iface)
+        dock.catalog = [
+            {"id": "hazards", "name": "Hazards", "current_revision": "hazards:2025:1"},
+            {"id": "buildings", "name": "Buildings", "current_revision": None},
+        ]
+        dock.hazard_categories = [
+            ("flood", "Flood"),
+            ("landslide", "Landslide"),
+            ("storm_surge", "Storm Surge"),
+            ("ground_shaking", "Ground Shaking"),
+        ]
+        dock._populate_catalog()
+        dock.dataset_combo.setCurrentIndex(dock.dataset_combo.findData("hazards"))
+        self.assertFalse(dock.download_plan_field.isHidden())
+        self.assertEqual(4, dock.download_plan_combo.count())
+        self.assertEqual("flood", dock._download_hazard_category())
+        dock.dataset_combo.setCurrentIndex(dock.dataset_combo.findData("buildings"))
+        self.assertTrue(dock.download_plan_field.isHidden())
+        self.assertIsNone(dock._download_hazard_category())
+        dock.cleanup()
+        dock.deleteLater()
+
+    def test_classification_families_separate_domain_banks(self):
+        dock = GisSyncDock(self.iface)
+        dock.classification_banks = [
+            {"id": "flup", "label": "Forest Land Use Plan"},
+            {"id": "clup", "label": "Comprehensive Land Use Plan"},
+            {"id": "zoning", "label": "Zoning Ordinance"},
+            {"id": "hazards:flood", "label": "Flood"},
+            {"id": "hazards:landslide", "label": "Landslide"},
+            {"id": "hazards:storm_surge", "label": "Storm Surge"},
+            {"id": "hazards:ground_shaking", "label": "Ground Shaking / Fault"},
+            {"id": "business_permits", "label": "Business Permits"},
+        ]
+        dock.classification_family_combo.setCurrentIndex(
+            dock.classification_family_combo.findData("zoning")
+        )
+        dock._classification_family_changed()
+        self.assertEqual(3, dock.classification_bank_combo.count())
+        dock.classification_family_combo.setCurrentIndex(
+            dock.classification_family_combo.findData("hazards")
+        )
+        self.assertEqual([
+            "hazards:flood", "hazards:landslide", "hazards:storm_surge",
+            "hazards:ground_shaking",
+        ], [
+            dock.classification_bank_combo.itemData(i)
+            for i in range(dock.classification_bank_combo.count())
+        ])
+        dock.classification_family_combo.setCurrentIndex(
+            dock.classification_family_combo.findData("business_permits")
+        )
+        self.assertEqual(["business_permits"], [
+            dock.classification_bank_combo.itemData(i)
+            for i in range(dock.classification_bank_combo.count())
+        ])
         dock.cleanup()
         dock.deleteLater()
 
