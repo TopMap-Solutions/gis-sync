@@ -290,7 +290,15 @@ def _configure_data_entry(layer, dataset, schema, choices):
             # of the staff form. Django still generates its actual database PK.
             layer.setEditorWidgetSetup(index, QgsEditorWidgetSetup("Hidden", {}))
             continue
-        if kind == "choice":
+        if name == classification_field(dataset):
+            # Team classifications should be consistent without becoming a
+            # closed vocabulary. QGIS suggests values already used in this
+            # loaded layer, while Editable lets staff type a genuinely new
+            # class. Once saved/reloaded it becomes a suggestion for everyone.
+            layer.setEditorWidgetSetup(
+                index, QgsEditorWidgetSetup("UniqueValues", {"Editable": True})
+            )
+        elif kind == "choice":
             values = dict((label, value) for value, label in choices.get(name, ()))
             layer.setEditorWidgetSetup(index, QgsEditorWidgetSetup("ValueMap", values))
         elif kind == "multiline":
@@ -348,13 +356,20 @@ def apply_classification_colors(layer, dataset):
             fields.indexFromName("classification_color") < 0:
         return
     colors = {}
+    has_null = False
     for feature in layer.getFeatures():
         name = feature[field]
         color = feature["classification_color"]
-        if _is_null(name) or _is_null(color) or name in colors:
+        if _is_null(name):
+            has_null = True
             continue
-        colors[name] = str(color)
-    if not colors:
+        if name in colors:
+            continue
+        # A newly drawn category has no server color until its first save.
+        # Keep it visible with the same neutral gray used by Central Hub's
+        # Undefined classification rather than silently omitting its symbol.
+        colors[name] = "#9E9E9E" if _is_null(color) else str(color)
+    if not colors and not has_null:
         return
     categories = []
     for name, color in colors.items():
@@ -362,6 +377,13 @@ def apply_classification_colors(layer, dataset):
             "color": color, "outline_color": "#000000", "outline_width": "0.2",
         })
         categories.append(QgsRendererCategory(name, symbol, str(name)))
+    # QGIS does not match a NULL attribute to the empty-string category. Use a
+    # real null value so an unfinished/new polygon is visible while staff fill
+    # its form instead of looking as though the drawing disappeared.
+    null_symbol = QgsFillSymbol.createSimple({
+        "color": "#9E9E9E", "outline_color": "#000000", "outline_width": "0.2",
+    })
+    categories.append(QgsRendererCategory(None, null_symbol, "Unclassified"))
     layer.setRenderer(QgsCategorizedSymbolRenderer(field, categories))
     layer.triggerRepaint()
 

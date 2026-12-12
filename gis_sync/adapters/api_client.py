@@ -51,6 +51,8 @@ class CentralHubClient(object):
         manager = QgsNetworkAccessManager.instance()
         if method == "GET":
             reply = manager.get(request)
+        elif method == "DELETE":
+            reply = manager.deleteResource(request)
         else:
             request.setHeader(QNetworkRequest.ContentTypeHeader, "application/json")
             reply = manager.post(request, QByteArray(json.dumps(body or {}).encode("utf-8")))
@@ -123,6 +125,23 @@ class CentralHubClient(object):
         and the plugin never writes it back.
         """
         return self._request("GET", "/api/v1/boundaries/features/")
+
+    def classifications(self, bank=None):
+        query = {"bank": bank}
+        return self._request("GET", "/api/v1/classifications/", query=query)
+
+    def save_classification(self, payload):
+        return self._request("POST", "/api/v1/classifications/", body=payload)
+
+    def import_classifications(self, rows):
+        return self._request(
+            "POST", "/api/v1/classifications/import/", body={"rows": rows}
+        )
+
+    def remove_classification(self, term_id):
+        return self._request(
+            "DELETE", "/api/v1/classifications/{0}/".format(term_id)
+        )
 
     def submit_draft(self, dataset, payload):
         """Stage a validated draft submission for a dataset.

@@ -1,7 +1,7 @@
 [general]
 name=Central Hub GIS Sync
 description=Load Central Hub spatial data in QGIS and save authorized edits as new versions.
-version=0.5.0
+version=0.6.0
 qgisMinimumVersion=3.0
 icon=icon.svg
 author=TopMap Solutions

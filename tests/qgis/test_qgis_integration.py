@@ -160,6 +160,68 @@ class LayerLoaderTest(unittest.TestCase):
             "#388e3c", features[0]["properties"]["classification_color"].lower()
         )
 
+    def test_clup_renderer_keeps_new_null_and_uncolored_zones_visible(self):
+        from gis_sync.adapters.layer_loader import apply_classification_colors
+
+        collection = {
+            "type": "FeatureCollection",
+            "features": [{
+                "type": "Feature",
+                "properties": {
+                    "zone_id": "Z-1", "zone_name": "Existing", "year": 2027,
+                    "classification": "Protection Forest",
+                    "classification_color": "#388E3C",
+                },
+                "geometry": {"type": "Polygon", "coordinates": [
+                    [[125, 7], [125, 7.1], [125.1, 7.1], [125, 7]]]},
+            }, {
+                "type": "Feature",
+                "properties": {
+                    "zone_id": "Z-2", "zone_name": "Drawing", "year": 2027,
+                    "classification": None, "classification_color": None,
+                },
+                "geometry": {"type": "Polygon", "coordinates": [
+                    [[125.2, 7], [125.2, 7.1], [125.3, 7.1], [125.2, 7]]]},
+            }, {
+                "type": "Feature",
+                "properties": {
+                    "zone_id": "Z-3", "zone_name": "New class", "year": 2027,
+                    "classification": "New Forest Class", "classification_color": None,
+                },
+                "geometry": {"type": "Polygon", "coordinates": [
+                    [[125.4, 7], [125.4, 7.1], [125.5, 7.1], [125.4, 7]]]},
+            }],
+        }
+        layer = load_feature_collection("Central Hub · FLUP", collection, dataset="clup")
+        apply_classification_colors(layer, "clup")
+        renderer = layer.renderer()
+
+        self.assertGreaterEqual(renderer.categoryIndexForValue(None), 0)
+        self.assertGreaterEqual(renderer.categoryIndexForValue("New Forest Class"), 0)
+        null_category = renderer.categories()[renderer.categoryIndexForValue(None)]
+        self.assertEqual("#9e9e9e", null_category.symbol().color().name())
+
+    def test_classification_editor_suggests_existing_values_and_allows_new(self):
+        collection = {
+            "type": "FeatureCollection",
+            "features": [{
+                "type": "Feature",
+                "properties": {
+                    "zone_id": "Z-1", "zone_name": "Existing", "year": 2027,
+                    "classification": "Protection Forest",
+                    "classification_color": "#388E3C",
+                },
+                "geometry": {"type": "Polygon", "coordinates": [
+                    [[125, 7], [125, 7.1], [125.1, 7.1], [125, 7]]]},
+            }],
+        }
+        layer = load_feature_collection("Central Hub · FLUP", collection, dataset="clup")
+        index = layer.fields().indexFromName("classification")
+        setup = layer.editorWidgetSetup(index)
+
+        self.assertEqual("UniqueValues", setup.type())
+        self.assertTrue(setup.config().get("Editable"))
+
     def test_hazard_colors_round_trip_from_hazard_type(self):
         from gis_sync.adapters.layer_loader import apply_classification_colors
 
@@ -345,9 +407,9 @@ class PluginLifecycleTest(unittest.TestCase):
         dock = GisSyncDock(self.iface)
         self.assertEqual("Central Hub GIS Sync", dock.windowTitle())
         tabs = dock.findChild(QTabWidget, "workspaceTabs")
-        self.assertEqual(4, tabs.count())
+        self.assertEqual(5, tabs.count())
         self.assertEqual(
-            ["Download", "Save", "Create New", "Boundaries"],
+            ["Download", "Save", "Create New", "Boundaries", "Classifications"],
             [tabs.tabText(index) for index in range(tabs.count())],
         )
         self.assertTrue(tabs.isHidden())
@@ -367,7 +429,7 @@ class PluginLifecycleTest(unittest.TestCase):
         self.assertFalse(hasattr(dock, "new_count_label"))
         self.assertEqual("", dock.styleSheet())
         dock._show_lgu_name("Municipality of Example")
-        self.assertEqual("GIS Sync — v0.5.0", dock.product_label.text())
+        self.assertEqual("GIS Sync — v0.6.0", dock.product_label.text())
         self.assertEqual(
             "TopMap Solutions · Municipality of Example",
             dock.vendor_label.text(),

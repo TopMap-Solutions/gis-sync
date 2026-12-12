@@ -1,12 +1,14 @@
 """Central Hub connection and dataset synchronization dock."""
 
+import csv
 import os
 
-from qgis.PyQt.QtCore import QDate, QSettings, Qt
-from qgis.PyQt.QtGui import QPixmap
+from qgis.PyQt.QtCore import QDate, QPointF, QSettings, Qt
+from qgis.PyQt.QtGui import QColor, QPainter, QPen, QPixmap, QPolygonF
 from qgis.PyQt.QtWidgets import (
     QApplication,
     QComboBox,
+    QFileDialog,
     QDockWidget,
     QFrame,
     QGroupBox,
@@ -21,11 +23,15 @@ from qgis.PyQt.QtWidgets import (
     QSizePolicy,
     QStyle,
     QTabWidget,
+    QTableWidget,
+    QTableWidgetItem,
+    QHeaderView,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
 from qgis.core import Qgis, QgsApplication, QgsMapLayer, QgsProject
+from qgis.gui import QgsColorButton
 
 from .. import PLUGIN_VERSION
 from ..adapters.api_client import ApiError, CentralHubClient
@@ -71,6 +77,76 @@ from ..core.protocol import (
 )
 
 
+class BoundaryPreview(QWidget):
+    """Render the exact read-only boundary GeoJSON offered for download."""
+
+    def __init__(self, parent=None):
+        QWidget.__init__(self, parent)
+        self.collection = None
+        self.color = QColor(DEFAULT_BOUNDARY_COLOR)
+        self.setMinimumHeight(190)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+
+    def setBoundaryCollection(self, collection, color=DEFAULT_BOUNDARY_COLOR):
+        self.collection = collection
+        candidate = QColor(color)
+        self.color = candidate if candidate.isValid() else QColor(DEFAULT_BOUNDARY_COLOR)
+        self.update()
+
+    @staticmethod
+    def _rings(collection):
+        rings = []
+        for feature in (collection or {}).get("features", []):
+            geometry = feature.get("geometry") or {}
+            coordinates = geometry.get("coordinates") or []
+            if geometry.get("type") == "Polygon":
+                polygons = [coordinates]
+            elif geometry.get("type") == "MultiPolygon":
+                polygons = coordinates
+            else:
+                continue
+            for polygon in polygons:
+                if polygon and polygon[0]:
+                    rings.append(polygon[0])
+        return rings
+
+    def paintEvent(self, event):
+        QWidget.paintEvent(self, event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        rings = self._rings(self.collection)
+        if not rings:
+            painter.end()
+            return
+        points = [point for ring in rings for point in ring if len(point) >= 2]
+        west = min(point[0] for point in points)
+        east = max(point[0] for point in points)
+        south = min(point[1] for point in points)
+        north = max(point[1] for point in points)
+        source_width = max(east - west, 1e-12)
+        source_height = max(north - south, 1e-12)
+        padding = 16.0
+        width = max(float(self.width()) - padding * 2.0, 1.0)
+        height = max(float(self.height()) - padding * 2.0, 1.0)
+        scale = min(width / source_width, height / source_height)
+        offset_x = padding + (width - source_width * scale) / 2.0
+        offset_y = padding + (height - source_height * scale) / 2.0
+        fill = QColor(self.color)
+        fill.setAlpha(24)
+        painter.setBrush(fill)
+        painter.setPen(QPen(self.color, 1.35))
+        for ring in rings:
+            polygon = QPolygonF([
+                QPointF(
+                    offset_x + (point[0] - west) * scale,
+                    offset_y + (north - point[1]) * scale,
+                )
+                for point in ring if len(point) >= 2
+            ])
+            painter.drawPolygon(polygon)
+        painter.end()
+
+
 class GisSyncDock(QDockWidget):
     def __init__(self, iface):
         QDockWidget.__init__(self, "Central Hub GIS Sync", iface.mainWindow())
@@ -86,17 +162,21 @@ class GisSyncDock(QDockWidget):
         self.parcel_barangays = []
         self.zoning_plan_types = []
         self.field_options = {}
+        self.classification_rows = []
         self.active_layer_id = None
         # Per-layer {feature id: stable identity} captured at edit start, so an
         # incremental (diff) save can name features deleted during the edit.
         self._baseline_ids = {}
         self.boundaries_available = False
         self.boundaries_color = DEFAULT_BOUNDARY_COLOR
+        self.boundary_collection = None
         self._build_ui()
 
     def _build_ui(self):
         self.setMinimumWidth(340)
-        self.resize(390, 720)
+        # Keep the initial floating footprint compact. When docked, QGIS owns
+        # the outer height and the workflow remains vertically scrollable.
+        self.resize(390, 560)
         body = QWidget(self)
         body.setObjectName("gisSyncBody")
         root = QVBoxLayout(body)
@@ -300,7 +380,7 @@ class GisSyncDock(QDockWidget):
         self.boundaries_button = QPushButton("Add boundary layer")
         self.boundaries_button.setObjectName("secondaryButton")
         self.boundaries_button.setIcon(
-            self._icon("/mActionAddPolygonLayer.svg", QStyle.SP_FileDialogDetailedView)
+            self._icon("/mIconPolygonLayer.svg", QStyle.SP_FileDialogDetailedView)
         )
         self.boundaries_button.setToolTip(
             "Add the LGU's barangay boundaries as a read-only reference layer."
@@ -414,8 +494,7 @@ class GisSyncDock(QDockWidget):
         boundaries_layout.setContentsMargins(8, 8, 8, 8)
         boundaries_layout.setSpacing(6)
         self.boundaries_lede = QLabel(
-            "Add the official barangay boundaries as a read-only reference layer. "
-            "Their styling matches Central Hub."
+            "Official barangay boundaries · read-only reference layer"
         )
         self.boundaries_lede.setWordWrap(True)
         self.boundaries_lede.setObjectName("fieldHint")
@@ -423,13 +502,78 @@ class GisSyncDock(QDockWidget):
         self.boundaries_lgu_label = QLabel("")
         self.boundaries_lgu_label.setWordWrap(True)
         boundaries_layout.addWidget(self.boundaries_lgu_label)
-        boundaries_layout.addSpacing(self._action_gap())
-        boundaries_layout.addStretch(1)
+        self.boundaries_preview = BoundaryPreview()
+        boundaries_layout.addWidget(self.boundaries_preview, 1)
         boundaries_actions = QVBoxLayout()
         boundaries_actions.setSpacing(6)
         boundaries_actions.addWidget(self.boundaries_button)
         boundaries_layout.addLayout(boundaries_actions)
         self.boundaries_section = boundaries
+
+        classifications = QWidget()
+        classifications_layout = QVBoxLayout(classifications)
+        classifications_layout.setContentsMargins(8, 8, 8, 8)
+        classifications_layout.setSpacing(5)
+        self.classification_bank_combo = QComboBox()
+        self.classification_bank_combo.currentIndexChanged.connect(
+            self.refresh_classifications
+        )
+        self._add_field(classifications_layout, "Bank", self.classification_bank_combo)
+        self.classification_table = QTableWidget(0, 3)
+        self.classification_table.setHorizontalHeaderLabels(
+            ["Code", "Name", "Color"]
+        )
+        self.classification_table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.classification_table.setSelectionMode(QTableWidget.SingleSelection)
+        self.classification_table.horizontalHeader().setSectionResizeMode(
+            1, QHeaderView.Stretch
+        )
+        self.classification_table.itemSelectionChanged.connect(
+            self._classification_selected
+        )
+        classifications_layout.addWidget(self.classification_table, 1)
+        self.classification_code_edit = QLineEdit()
+        self.classification_name_edit = QLineEdit()
+        self.classification_color_edit = QLineEdit("#9E9E9E")
+        self.classification_color_button = QgsColorButton()
+        self.classification_color_button.setColor(QColor("#9E9E9E"))
+        self.classification_color_button.setColorDialogTitle("Select classification color")
+        self.classification_color_button.setToolTip("Select color")
+        self.classification_color_button.setMinimumWidth(52)
+        self.classification_color_button.colorChanged.connect(
+            self._classification_color_chosen
+        )
+        self.classification_color_edit.editingFinished.connect(
+            self._classification_color_typed
+        )
+        color_editor = QWidget()
+        color_layout = QHBoxLayout(color_editor)
+        color_layout.setContentsMargins(0, 0, 0, 0)
+        color_layout.setSpacing(5)
+        color_layout.addWidget(self.classification_color_button)
+        color_layout.addWidget(self.classification_color_edit, 1)
+        self._add_field(classifications_layout, "Code", self.classification_code_edit)
+        self._add_field(classifications_layout, "Standard name", self.classification_name_edit)
+        self._add_field(classifications_layout, "Color", color_editor)
+        classification_actions = QHBoxLayout()
+        self.classification_save_button = QPushButton("Add / update")
+        self.classification_save_button.clicked.connect(self.save_classification)
+        self.classification_remove_button = QPushButton("Remove")
+        self.classification_remove_button.clicked.connect(
+            self.remove_classification
+        )
+        classification_actions.addWidget(self.classification_save_button)
+        classification_actions.addWidget(self.classification_remove_button)
+        classifications_layout.addLayout(classification_actions)
+        csv_actions = QHBoxLayout()
+        self.classification_import_button = QPushButton("Import CSV")
+        self.classification_import_button.clicked.connect(self.import_classifications_csv)
+        self.classification_export_button = QPushButton("Export CSV")
+        self.classification_export_button.clicked.connect(self.export_classifications_csv)
+        csv_actions.addWidget(self.classification_import_button)
+        csv_actions.addWidget(self.classification_export_button)
+        classifications_layout.addLayout(csv_actions)
+        self.classifications_section = classifications
 
         self.workspace_tabs = QTabWidget()
         self.workspace_tabs.setObjectName("workspaceTabs")
@@ -445,12 +589,17 @@ class GisSyncDock(QDockWidget):
         )
         self.workspace_tabs.addTab(
             boundaries,
-            self._icon("/mActionAddPolygonLayer.svg", QStyle.SP_FileDialogDetailedView),
+            self._icon("/mIconPolygonLayer.svg", QStyle.SP_FileDialogDetailedView),
             "Boundaries",
         )
-        self.workspace_tabs.setMinimumHeight(
-            int(self.workspace_tabs.sizeHint().height() * 1.4)
+        self.workspace_tabs.addTab(
+            classifications,
+            self._icon("/mActionOpenTable.svg", QStyle.SP_FileDialogDetailedView),
+            "Classifications",
         )
+        # Do not inflate the tallest tab's size hint; it made simple tabs such
+        # as Boundaries look like an oversized empty panel on smaller screens.
+        self.workspace_tabs.setMinimumHeight(self.workspace_tabs.sizeHint().height())
         layout.addWidget(self.workspace_tabs)
 
         self.authenticated_widgets = (
@@ -602,10 +751,12 @@ class GisSyncDock(QDockWidget):
                 (dataset, field_options(capabilities, dataset))
                 for dataset in capabilities["datasets"]
             )
+            self._load_classification_banks()
             self.boundaries_available, self.boundaries_color = boundaries_capability(
                 capabilities
             )
             self.boundaries_button.setEnabled(self.boundaries_available)
+            self._refresh_boundary_preview()
             self._refresh_create_barangay()
             self._refresh_create_plan()
             self._show_lgu_name(capabilities.get("lgu_name"))
@@ -649,6 +800,9 @@ class GisSyncDock(QDockWidget):
         self.parcel_barangays = []
         self.zoning_plan_types = []
         self.field_options = {}
+        self.classification_rows = []
+        self.classification_bank_combo.clear()
+        self.classification_table.setRowCount(0)
         self._refresh_create_plan()
         self.active_layer_id = None
         self.dataset_combo.clear()
@@ -661,6 +815,8 @@ class GisSyncDock(QDockWidget):
         self.boundaries_button.setEnabled(False)
         self.boundaries_available = False
         self.boundaries_color = DEFAULT_BOUNDARY_COLOR
+        self.boundary_collection = None
+        self.boundaries_preview.setBoundaryCollection(None)
         self._baseline_ids = {}
         self.disconnect_button.setEnabled(False)
         self.disconnect_button.hide()
@@ -671,6 +827,133 @@ class GisSyncDock(QDockWidget):
         # Always reappear on the sign-in view, never the server settings.
         self.settings_button.setChecked(False)
         self.login_section.show()
+
+    def _load_classification_banks(self):
+        self.classification_bank_combo.blockSignals(True)
+        self.classification_bank_combo.clear()
+        try:
+            payload = self.client.classifications()
+            for bank in payload.get("banks", []):
+                self.classification_bank_combo.addItem(bank.get("label"), bank.get("id"))
+        except ApiError as exc:
+            self._message(str(exc), Qgis.Warning)
+        finally:
+            self.classification_bank_combo.blockSignals(False)
+        self.refresh_classifications()
+
+    def refresh_classifications(self, *_args):
+        if self.client is None:
+            return
+        bank = self.classification_bank_combo.currentData()
+        if not bank:
+            return
+        try:
+            payload = self.client.classifications(bank=bank)
+            self.classification_rows = payload.get("classifications", [])
+            self.classification_table.setRowCount(len(self.classification_rows))
+            for row_index, row in enumerate(self.classification_rows):
+                values = (row.get("code"), row.get("name"), row.get("color"))
+                for column, value in enumerate(values):
+                    item = QTableWidgetItem(str(value or ""))
+                    if column == 2:
+                        color = QColor(str(value or ""))
+                        if color.isValid():
+                            item.setBackground(color)
+                            item.setForeground(
+                                QColor("#FFFFFF") if color.lightness() < 128
+                                else QColor("#111111")
+                            )
+                    self.classification_table.setItem(row_index, column, item)
+        except ApiError as exc:
+            self._message(str(exc), Qgis.Critical)
+
+    def _classification_selected(self):
+        indexes = self.classification_table.selectionModel().selectedRows()
+        if not indexes:
+            return
+        row = self.classification_rows[indexes[0].row()]
+        self.classification_code_edit.setText(row.get("code") or "")
+        self.classification_name_edit.setText(row.get("name") or "")
+        self.classification_color_edit.setText(row.get("color") or "#9E9E9E")
+        self._classification_color_typed()
+
+    def _classification_color_chosen(self, color):
+        if color.isValid():
+            self.classification_color_edit.setText(color.name().upper())
+
+    def _classification_color_typed(self):
+        color = QColor(self.classification_color_edit.text().strip())
+        if color.isValid():
+            self.classification_color_edit.setText(color.name().upper())
+            self.classification_color_button.setColor(color)
+
+    def save_classification(self):
+        if self.client is None:
+            return
+        payload = {
+            "bank": self.classification_bank_combo.currentData(),
+            "code": self.classification_code_edit.text().strip(),
+            "name": self.classification_name_edit.text().strip(),
+            "color": self.classification_color_edit.text().strip(),
+        }
+        try:
+            self.client.save_classification(payload)
+            self.refresh_classifications()
+            self._message("Classification bank updated.")
+        except ApiError as exc:
+            self._message(str(exc), Qgis.Critical)
+
+    def remove_classification(self):
+        indexes = self.classification_table.selectionModel().selectedRows()
+        if self.client is None or not indexes:
+            self._message("Select a classification to remove.", Qgis.Warning)
+            return
+        row = self.classification_rows[indexes[0].row()]
+        confirm = QMessageBox.question(
+            self, "Remove classification?",
+            "Remove {0} from this classification bank?".format(row.get("name")),
+            QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel,
+        )
+        if confirm != QMessageBox.Yes:
+            return
+        try:
+            self.client.remove_classification(row["id"])
+            self.refresh_classifications()
+            self._message("Classification removed.")
+        except ApiError as exc:
+            self._message(str(exc), Qgis.Critical)
+
+    def import_classifications_csv(self):
+        if self.client is None:
+            return
+        filename, _selected = QFileDialog.getOpenFileName(self, "Import classifications", "", "CSV files (*.csv)")
+        if not filename:
+            return
+        try:
+            with open(filename, "r", newline="", encoding="utf-8-sig") as stream:
+                rows = list(csv.DictReader(stream))
+            for row in rows:
+                row["bank"] = row.get("bank") or self.classification_bank_combo.currentData()
+            result = self.client.import_classifications(rows)
+            self.refresh_classifications()
+            self._message("Imported {0} new and {1} updated classifications.".format(result.get("created", 0), result.get("updated", 0)))
+        except (IOError, ValueError, ApiError) as exc:
+            self._message(str(exc), Qgis.Critical)
+
+    def export_classifications_csv(self):
+        filename, _selected = QFileDialog.getSaveFileName(self, "Export classifications", "classifications.csv", "CSV files (*.csv)")
+        if not filename:
+            return
+        try:
+            with open(filename, "w", newline="", encoding="utf-8") as stream:
+                fields = ("bank", "code", "name", "color")
+                writer = csv.DictWriter(stream, fieldnames=fields)
+                writer.writeheader()
+                for row in self.classification_rows:
+                    writer.writerow({"bank": row.get("bank"), "code": row.get("code"), "name": row.get("name"), "color": row.get("color")})
+            self._message("Classification CSV exported.")
+        except IOError as exc:
+            self._message(str(exc), Qgis.Critical)
 
     def _show_lgu_name(self, name):
         name = str(name or "").strip()
@@ -1041,9 +1324,13 @@ class GisSyncDock(QDockWidget):
         self.boundaries_button.setEnabled(False)
         self._begin_busy("Loading barangay boundaries…")
         try:
-            collection = self.client.boundaries()
+            collection = self.boundary_collection or self.client.boundaries()
             # Validate it is a GeoJSON FeatureCollection before loading.
             feature_page(collection)
+            self.boundary_collection = collection
+            self.boundaries_preview.setBoundaryCollection(
+                collection, self.boundaries_color
+            )
             layer = load_boundary_overlay(collection, color=self.boundaries_color)
             count = layer.featureCount()
             self._status(
@@ -1057,6 +1344,23 @@ class GisSyncDock(QDockWidget):
             self.boundaries_button.setEnabled(
                 self.client is not None and self.boundaries_available
             )
+
+    def _refresh_boundary_preview(self):
+        """Fetch once for the tab; the Add action reuses these exact bytes."""
+        if self.client is None or not self.boundaries_available:
+            self.boundary_collection = None
+            self.boundaries_preview.setBoundaryCollection(None)
+            return
+        try:
+            collection = self.client.boundaries()
+            feature_page(collection)
+            self.boundary_collection = collection
+            self.boundaries_preview.setBoundaryCollection(
+                collection, self.boundaries_color
+            )
+        except (ApiError, ProtocolError):
+            self.boundary_collection = None
+            self.boundaries_preview.setBoundaryCollection(None)
 
     def start_editing(self):
         layer = QgsProject.instance().mapLayer(self.active_layer_id)
@@ -1218,10 +1522,20 @@ class GisSyncDock(QDockWidget):
         if layer.customProperty("gis-sync/form-watch"):
             return
         layer.setCustomProperty("gis-sync/form-watch", True)
-        layer.featureAdded.connect(lambda _fid: self._refresh_submit_state())
+        dataset = layer.customProperty("gis-sync/dataset")
+
+        def refresh_rendering():
+            if classification_field(dataset):
+                apply_classification_colors(layer, dataset)
+
+        layer.featureAdded.connect(
+            lambda _fid: (refresh_rendering(), self._refresh_submit_state())
+        )
         layer.featureDeleted.connect(lambda _fid: self._refresh_submit_state())
         layer.attributeValueChanged.connect(
-            lambda _fid, _index, _value: self._refresh_submit_state()
+            lambda _fid, _index, _value: (
+                refresh_rendering(), self._refresh_submit_state()
+            )
         )
 
     def _populate_submit_layers(self):

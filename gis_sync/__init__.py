@@ -1,6 +1,6 @@
 """QGIS plugin entry point."""
 
-PLUGIN_VERSION = "0.5.0"
+PLUGIN_VERSION = "0.6.0"
 
 
 def classFactory(iface):
