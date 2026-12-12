@@ -3,17 +3,23 @@
 import csv
 import os
 
-from qgis.PyQt.QtCore import QDate, QPointF, QSettings, Qt
-from qgis.PyQt.QtGui import QColor, QPainter, QPen, QPixmap, QPolygonF
+from qgis.PyQt.QtCore import QDate, QPointF, QSettings, QSize, Qt
+from qgis.PyQt.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QPolygonF
 from qgis.PyQt.QtWidgets import (
     QApplication,
+    QAbstractItemView,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QFileDialog,
     QDockWidget,
     QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QListView,
+    QListWidget,
+    QListWidgetItem,
     QLineEdit,
     QMessageBox,
     QProgressBar,
@@ -22,6 +28,8 @@ from qgis.PyQt.QtWidgets import (
     QSpinBox,
     QSizePolicy,
     QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTabWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -36,6 +44,8 @@ from qgis.gui import QgsColorButton
 from .. import PLUGIN_VERSION
 from ..adapters.api_client import ApiError, CentralHubClient
 from ..adapters.layer_loader import (
+    LUCIDE_ICONS_DIR,
+    LUCIDE_WHITE_ICONS_DIR,
     apply_business_markers,
     apply_classification_colors,
     apply_edit_defaults,
@@ -55,6 +65,7 @@ from ..core.protocol import (
     boundaries_capability,
     build_diff_submission,
     build_submission,
+    classification_field,
     diff_change_count,
     feature_page,
     identity_field,
@@ -148,6 +159,108 @@ class BoundaryPreview(QWidget):
         painter.end()
 
 
+class ClassificationSwatchDelegate(QStyledItemDelegate):
+    """Keep the icon/color preview visible through row hover and selection."""
+
+    def paint(self, painter, option, index):
+        clean = QStyleOptionViewItem(option)
+        clean.state &= ~QStyle.State_Selected
+        clean.state &= ~QStyle.State_MouseOver
+        QStyledItemDelegate.paint(self, painter, clean, index)
+
+
+class IconPicker(QWidget):
+    """Compact selected-icon button backed by a searchable tile dialog."""
+
+    def __init__(self, parent=None):
+        QWidget.__init__(self, parent)
+        self._items = []
+        self._current = -1
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.button = QPushButton("Choose icon…")
+        self.button.setIconSize(QSize(24, 24))
+        self.button.clicked.connect(self._choose)
+        layout.addWidget(self.button)
+
+    def clear(self):
+        self._items = []
+        self._current = -1
+        self.button.setIcon(QIcon())
+        self.button.setText("Choose icon…")
+
+    def addItem(self, icon, text, data):
+        self._items.append((icon, str(text), data))
+        if self._current < 0:
+            self.setCurrentIndex(0)
+
+    def findData(self, data):
+        for index, item in enumerate(self._items):
+            if item[2] == data:
+                return index
+        return -1
+
+    def setCurrentIndex(self, index):
+        if not 0 <= index < len(self._items):
+            return
+        self._current = index
+        icon, text, _data = self._items[index]
+        self.button.setIcon(icon)
+        self.button.setText(text)
+
+    def currentData(self):
+        return self._items[self._current][2] if self._current >= 0 else None
+
+    def _choose(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Select business icon")
+        dialog.setFixedSize(420, 340)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(6)
+        search = QLineEdit()
+        search.setPlaceholderText("Search icons…")
+        search.setClearButtonEnabled(True)
+        layout.addWidget(search)
+        icons = QListWidget()
+        icons.setObjectName("businessIconGrid")
+        icons.setViewMode(QListView.IconMode)
+        icons.setResizeMode(QListView.Adjust)
+        icons.setMovement(QListView.Static)
+        icons.setWrapping(True)
+        icons.setUniformItemSizes(True)
+        icons.setSpacing(2)
+        icons.setIconSize(QSize(28, 28))
+        icons.setGridSize(QSize(92, 54))
+        icons.setTextElideMode(Qt.ElideRight)
+        icons.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        icons.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        icons.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        for index, (icon, text, data) in enumerate(self._items):
+            item = QListWidgetItem(icon, text)
+            item.setData(Qt.UserRole, index)
+            item.setToolTip(text)
+            icons.addItem(item)
+            if data == self.currentData():
+                icons.setCurrentItem(item)
+        layout.addWidget(icons, 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.Cancel | QDialogButtonBox.Ok)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        search.textChanged.connect(lambda value: self._filter_icons(icons, value))
+        icons.itemDoubleClicked.connect(lambda _item: dialog.accept())
+        if dialog.exec_() == QDialog.Accepted and icons.currentItem() is not None:
+            self.setCurrentIndex(icons.currentItem().data(Qt.UserRole))
+
+    @staticmethod
+    def _filter_icons(widget, value):
+        query = value.strip().casefold()
+        for index in range(widget.count()):
+            item = widget.item(index)
+            item.setHidden(bool(query) and query not in item.text().casefold())
+
+
 class GisSyncDock(QDockWidget):
     def __init__(self, iface):
         QDockWidget.__init__(self, "Central Hub GIS Sync", iface.mainWindow())
@@ -167,6 +280,7 @@ class GisSyncDock(QDockWidget):
         self.classification_rows = []
         self.classification_terms_by_bank = {}
         self.classification_banks = []
+        self.classification_icons = []
         self.active_layer_id = None
         # Per-layer {feature id: stable identity} captured at edit start, so an
         # incremental (diff) save can name features deleted during the edit.
@@ -540,8 +654,19 @@ class GisSyncDock(QDockWidget):
         )
         self.classification_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.classification_table.setSelectionMode(QTableWidget.SingleSelection)
+        # The grid is a bank preview/selector. Changes belong in the explicit
+        # Code, Standard name, Icon, and Color controls below it; allowing cell
+        # editing can leave stray text painted over the color swatch.
+        self.classification_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.classification_table.horizontalHeader().setSectionResizeMode(
             1, QHeaderView.Stretch
+        )
+        self.classification_table.setIconSize(QSize(22, 22))
+        header_font = self.classification_table.horizontalHeader().font()
+        header_font.setBold(False)
+        self.classification_table.horizontalHeader().setFont(header_font)
+        self.classification_table.setItemDelegateForColumn(
+            2, ClassificationSwatchDelegate(self.classification_table)
         )
         self.classification_table.itemSelectionChanged.connect(
             self._classification_selected
@@ -549,6 +674,7 @@ class GisSyncDock(QDockWidget):
         classifications_layout.addWidget(self.classification_table, 1)
         self.classification_code_edit = QLineEdit()
         self.classification_name_edit = QLineEdit()
+        self.classification_icon_combo = IconPicker()
         self.classification_color_edit = QLineEdit("#9E9E9E")
         self.classification_color_button = QgsColorButton()
         self.classification_color_button.setColor(QColor("#9E9E9E"))
@@ -569,6 +695,9 @@ class GisSyncDock(QDockWidget):
         color_layout.addWidget(self.classification_color_edit, 1)
         self._add_field(classifications_layout, "Code", self.classification_code_edit)
         self._add_field(classifications_layout, "Standard name", self.classification_name_edit)
+        self.classification_icon_field = self._add_field(
+            classifications_layout, "Icon", self.classification_icon_combo
+        )
         self._add_field(classifications_layout, "Color", color_editor)
         classification_actions = QHBoxLayout()
         self.classification_save_button = QPushButton("Add / update")
@@ -850,14 +979,31 @@ class GisSyncDock(QDockWidget):
     def _load_classification_banks(self):
         try:
             payload = self.client.classifications()
+            self.classification_icons = list(payload.get("icons") or [])
             self.classification_terms_by_bank = {}
             for row in payload.get("classifications", []):
                 bank = row.get("bank")
                 if bank:
                     self.classification_terms_by_bank.setdefault(bank, []).append(row)
+            if not self.classification_icons:
+                self.classification_icons = [
+                    {"code": row.get("icon"), "name": row.get("name")}
+                    for row in self.classification_terms_by_bank.get(
+                        "business_permits", []
+                    )
+                    if row.get("icon")
+                ]
+            self.classification_icon_combo.clear()
+            for icon in self.classification_icons:
+                icon_code = str(icon.get("code") or "")
+                icon_path = os.path.join(LUCIDE_ICONS_DIR, icon_code + ".svg")
+                if icon_code and os.path.exists(icon_path):
+                    self.classification_icon_combo.addItem(
+                        QIcon(icon_path), str(icon.get("name") or icon_code), icon_code
+                    )
             self.classification_banks = []
             for bank in payload.get("banks", []):
-                if bank.get("id") != "hazards":
+                if bank.get("id") != "hazards" or not self.hazard_categories:
                     self.classification_banks.append(bank)
             # The API stores hazard terms in one compatibility bank, while the
             # UI presents the real hazard models as separate nested banks.
@@ -869,6 +1015,8 @@ class GisSyncDock(QDockWidget):
         except ApiError as exc:
             self._message(str(exc), Qgis.Warning)
             self.classification_banks = []
+            self.classification_icons = []
+            self.classification_icon_combo.clear()
         self._classification_family_changed()
 
     @staticmethod
@@ -912,6 +1060,11 @@ class GisSyncDock(QDockWidget):
     def _classification_family_changed(self, *_args):
         """Show only banks belonging to the selected domain family."""
         family = self.classification_family_combo.currentData()
+        is_business = family == "business_permits"
+        self.classification_icon_field.setVisible(is_business)
+        self.classification_table.horizontalHeaderItem(2).setText(
+            "Icon" if is_business else "Color"
+        )
         previous = self.classification_bank_combo.currentData()
         self.classification_bank_combo.blockSignals(True)
         self.classification_bank_combo.clear()
@@ -930,7 +1083,14 @@ class GisSyncDock(QDockWidget):
             return
         bank = self.classification_bank_combo.currentData()
         if not bank:
+            self.classification_rows = []
+            self.classification_table.setRowCount(0)
             return
+        is_business = bank == "business_permits"
+        self.classification_icon_field.setVisible(is_business)
+        self.classification_table.horizontalHeaderItem(2).setText(
+            "Icon" if is_business else "Color"
+        )
         try:
             payload = self.client.classifications(
                 bank=self._classification_api_bank(bank)
@@ -945,17 +1105,29 @@ class GisSyncDock(QDockWidget):
             self.classification_terms_by_bank[bank] = list(self.classification_rows)
             self.classification_table.setRowCount(len(self.classification_rows))
             for row_index, row in enumerate(self.classification_rows):
-                values = (row.get("code"), row.get("name"), row.get("color"))
+                values = (row.get("code"), row.get("name"), "")
                 for column, value in enumerate(values):
                     item = QTableWidgetItem(str(value or ""))
-                    if column == 2:
-                        color = QColor(str(value or ""))
+                    # Defense in depth with NoEditTriggers: even if another
+                    # code path changes the view's triggers later, neither a
+                    # double-click nor keyboard input may edit preview cells.
+                    item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+                    if column == 2 and is_business:
+                        icon_name = row.get("icon") or row.get("code") or "other"
+                        icon_path = os.path.join(
+                            LUCIDE_WHITE_ICONS_DIR, icon_name + ".svg"
+                        )
+                        if os.path.exists(icon_path):
+                            item.setIcon(QIcon(icon_path))
+                        color = QColor(str(row.get("color") or ""))
                         if color.isValid():
                             item.setBackground(color)
-                            item.setForeground(
-                                QColor("#FFFFFF") if color.lightness() < 128
-                                else QColor("#111111")
-                            )
+                        item.setToolTip(icon_name.replace("_", " ").title())
+                    if column == 2 and not is_business:
+                        color = QColor(str(row.get("color") or ""))
+                        if color.isValid():
+                            item.setBackground(color)
+                            item.setToolTip(color.name().upper())
                     self.classification_table.setItem(row_index, column, item)
         except ApiError as exc:
             self._message(str(exc), Qgis.Critical)
@@ -967,6 +1139,11 @@ class GisSyncDock(QDockWidget):
         row = self.classification_rows[indexes[0].row()]
         self.classification_code_edit.setText(row.get("code") or "")
         self.classification_name_edit.setText(row.get("name") or "")
+        icon_index = self.classification_icon_combo.findData(
+            row.get("icon") or row.get("code")
+        )
+        if icon_index >= 0:
+            self.classification_icon_combo.setCurrentIndex(icon_index)
         self.classification_color_edit.setText(row.get("color") or "#9E9E9E")
         self._classification_color_typed()
 
@@ -995,6 +1172,10 @@ class GisSyncDock(QDockWidget):
             ),
             "name": self.classification_name_edit.text().strip(),
             "color": self.classification_color_edit.text().strip(),
+            "icon": (
+                self.classification_icon_combo.currentData()
+                if selected_bank == "business_permits" else ""
+            ),
         }
         try:
             self.client.save_classification(payload)
@@ -1052,11 +1233,11 @@ class GisSyncDock(QDockWidget):
             return
         try:
             with open(filename, "w", newline="", encoding="utf-8") as stream:
-                fields = ("bank", "code", "name", "color")
+                fields = ("bank", "code", "name", "color", "icon")
                 writer = csv.DictWriter(stream, fieldnames=fields)
                 writer.writeheader()
                 for row in self.classification_rows:
-                    writer.writerow({"bank": row.get("bank"), "code": row.get("code"), "name": row.get("name"), "color": row.get("color")})
+                    writer.writerow({"bank": row.get("bank"), "code": row.get("code"), "name": row.get("name"), "color": row.get("color"), "icon": row.get("icon")})
             self._message("Classification CSV exported.")
         except IOError as exc:
             self._message(str(exc), Qgis.Critical)
@@ -1086,8 +1267,8 @@ class GisSyncDock(QDockWidget):
         member can pull in a freshly published version without reconnecting.
 
         ``quiet`` runs the same reload without the busy bar or the "refreshed"
-        toast — used to auto-refresh right after a download or upload so the
-        freshly published version appears without clobbering the sync result.
+        toast — used after publishing so the newly created server version
+        appears without clobbering the sync result.
         """
         if self.client is None:
             return
@@ -1242,6 +1423,9 @@ class GisSyncDock(QDockWidget):
             self.year_combo.addItem("All published barangays", None)
             self.year_combo.setEnabled(False)
             self.year_combo.blockSignals(False)
+            # Keep the resolved version visible even though the combined
+            # parcel download has no meaningful year/version choices.
+            self.download_revision_field.show()
             self.revision_combo.clear()
             self.revision_combo.addItem("Current published per barangay", "current")
             self.revision_combo.setEnabled(False)
@@ -1304,6 +1488,8 @@ class GisSyncDock(QDockWidget):
         item = next((row for row in self.catalog if row["id"] == dataset_id), None)
         year = self.year_combo.currentData()
         if year is None:
+            self.download_revision_field.show()
+            self.revision_combo.setEnabled(False)
             # "Latest published" must reflect the newest version actually fetched
             # for the selected plan (FLUP/CLUP/Zoning), not the catalog's single
             # current_revision, which ignores the plan and looks stuck on one id.
@@ -1315,15 +1501,6 @@ class GisSyncDock(QDockWidget):
                     ),
                     latest.get("revision"),
                 )
-                for row in self._versions:
-                    if row.get("revision") == latest.get("revision"):
-                        continue
-                    self.revision_combo.addItem(
-                        "{0} — Version {1}".format(
-                            row.get("year"), row.get("version")
-                        ),
-                        row.get("revision"),
-                    )
                 return
             revision = item.get("current_revision") if item else None
             label = "Current version"
@@ -1332,6 +1509,8 @@ class GisSyncDock(QDockWidget):
                 label = "{0} — Version {1} (current)".format(parts[1], parts[2])
             self.revision_combo.addItem(label, revision or "current")
             return
+        self.download_revision_field.show()
+        self.revision_combo.setEnabled(True)
         latest = self._latest_version_row()
         for row in self._versions:
             if row.get("year") != year:
@@ -1420,7 +1599,9 @@ class GisSyncDock(QDockWidget):
                 apply_parcel_pin_labels(layer)
             if dataset == "business_permits":
                 # Show the same per-category pin markers as the web map.
-                apply_business_markers(layer)
+                apply_business_markers(
+                    layer, self._layer_classifications(dataset, plan_type)
+                )
             self.active_layer_id = layer.id()
             # Remember the loaded content so an unchanged layer is not re-saved
             # as an identical next version.
@@ -1435,8 +1616,10 @@ class GisSyncDock(QDockWidget):
                 )
             )
             self._message("{0} loaded from Central Hub.".format(dataset.title()))
-            # Auto-refresh so any newly published versions appear right away.
-            self._auto_refresh()
+            # Loading is read-only and creates no server version. Keep the
+            # chosen year/version selected instead of rebuilding both pickers
+            # and jumping back to "Latest published". Staff can use the header
+            # refresh button explicitly when they want newer server state.
         except (ApiError, ProtocolError) as exc:
             self._message(str(exc), Qgis.Critical)
         finally:
@@ -1559,9 +1742,14 @@ class GisSyncDock(QDockWidget):
 
     def _layer_classifications(self, dataset, plan_type=None):
         """Return the active plan bank for QGIS's classification dropdown."""
-        if self.client is None or dataset != "clup":
+        if self.client is None:
             return []
-        bank = plan_type or "clup"
+        if dataset == "clup":
+            bank = plan_type or "clup"
+        elif dataset == "business_permits":
+            bank = "business_permits"
+        else:
+            return []
         cached = self.classification_terms_by_bank.get(bank)
         if cached:
             return list(cached)

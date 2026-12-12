@@ -1,0 +1,1026 @@
+[
+  {
+    "code": "coffee",
+    "name": "Coffee"
+  },
+  {
+    "code": "utensils",
+    "name": "Utensils"
+  },
+  {
+    "code": "croissant",
+    "name": "Croissant"
+  },
+  {
+    "code": "shopping-basket",
+    "name": "Shopping Basket"
+  },
+  {
+    "code": "store",
+    "name": "Store"
+  },
+  {
+    "code": "pill",
+    "name": "Pill"
+  },
+  {
+    "code": "stethoscope",
+    "name": "Stethoscope"
+  },
+  {
+    "code": "bed-double",
+    "name": "Bed Double"
+  },
+  {
+    "code": "landmark",
+    "name": "Landmark"
+  },
+  {
+    "code": "graduation-cap",
+    "name": "Graduation Cap"
+  },
+  {
+    "code": "wrench",
+    "name": "Wrench"
+  },
+  {
+    "code": "fuel",
+    "name": "Fuel"
+  },
+  {
+    "code": "factory",
+    "name": "Factory"
+  },
+  {
+    "code": "warehouse",
+    "name": "Warehouse"
+  },
+  {
+    "code": "briefcase-business",
+    "name": "Briefcase Business"
+  },
+  {
+    "code": "sprout",
+    "name": "Sprout"
+  },
+  {
+    "code": "clapperboard",
+    "name": "Clapperboard"
+  },
+  {
+    "code": "map-pin",
+    "name": "Map Pin"
+  },
+  {
+    "code": "wallet-cards",
+    "name": "Wallet Cards"
+  },
+  {
+    "code": "credit-card",
+    "name": "Credit Card"
+  },
+  {
+    "code": "credit-card-check",
+    "name": "Credit Card Check"
+  },
+  {
+    "code": "credit-card-minus",
+    "name": "Credit Card Minus"
+  },
+  {
+    "code": "credit-card-plus",
+    "name": "Credit Card Plus"
+  },
+  {
+    "code": "credit-card-reader",
+    "name": "Credit Card Reader"
+  },
+  {
+    "code": "credit-card-x",
+    "name": "Credit Card X"
+  },
+  {
+    "code": "shopping-cart",
+    "name": "Shopping Cart"
+  },
+  {
+    "code": "shopping-cart-minus",
+    "name": "Shopping Cart Minus"
+  },
+  {
+    "code": "shopping-cart-plus",
+    "name": "Shopping Cart Plus"
+  },
+  {
+    "code": "car-battery",
+    "name": "Car Battery"
+  },
+  {
+    "code": "hand-truck",
+    "name": "Hand Truck"
+  },
+  {
+    "code": "banknote-check",
+    "name": "Banknote Check"
+  },
+  {
+    "code": "banknote-x",
+    "name": "Banknote X"
+  },
+  {
+    "code": "map-pin-house",
+    "name": "Map Pin House"
+  },
+  {
+    "code": "school",
+    "name": "School"
+  },
+  {
+    "code": "toolbox",
+    "name": "Toolbox"
+  },
+  {
+    "code": "warehouse-waves",
+    "name": "Warehouse Waves"
+  },
+  {
+    "code": "ambulance",
+    "name": "Ambulance"
+  },
+  {
+    "code": "banknote",
+    "name": "Banknote"
+  },
+  {
+    "code": "banknote-arrow-down",
+    "name": "Banknote Arrow Down"
+  },
+  {
+    "code": "banknote-arrow-up",
+    "name": "Banknote Arrow Up"
+  },
+  {
+    "code": "building-complex-plus",
+    "name": "Building Complex Plus"
+  },
+  {
+    "code": "carrot",
+    "name": "Carrot"
+  },
+  {
+    "code": "house-plus-center",
+    "name": "House Plus Center"
+  },
+  {
+    "code": "map",
+    "name": "Map"
+  },
+  {
+    "code": "map-minus",
+    "name": "Map Minus"
+  },
+  {
+    "code": "map-pin-search",
+    "name": "Map Pin Search"
+  },
+  {
+    "code": "map-pin-x",
+    "name": "Map Pin X"
+  },
+  {
+    "code": "map-pin-x-inside",
+    "name": "Map Pin X Inside"
+  },
+  {
+    "code": "map-plus",
+    "name": "Map Plus"
+  },
+  {
+    "code": "shopping-bag",
+    "name": "Shopping Bag"
+  },
+  {
+    "code": "van",
+    "name": "Van"
+  },
+  {
+    "code": "bandage",
+    "name": "Bandage"
+  },
+  {
+    "code": "book-heart",
+    "name": "Book Heart"
+  },
+  {
+    "code": "book-lock",
+    "name": "Book Lock"
+  },
+  {
+    "code": "book-user",
+    "name": "Book User"
+  },
+  {
+    "code": "book-x",
+    "name": "Book X"
+  },
+  {
+    "code": "building-complex",
+    "name": "Building Complex"
+  },
+  {
+    "code": "car",
+    "name": "Car"
+  },
+  {
+    "code": "car-front",
+    "name": "Car Front"
+  },
+  {
+    "code": "car-taxi-front",
+    "name": "Car Taxi Front"
+  },
+  {
+    "code": "caravan",
+    "name": "Caravan"
+  },
+  {
+    "code": "card-sim",
+    "name": "Card Sim"
+  },
+  {
+    "code": "carton",
+    "name": "Carton"
+  },
+  {
+    "code": "carton-off",
+    "name": "Carton Off"
+  },
+  {
+    "code": "groceries",
+    "name": "Groceries"
+  },
+  {
+    "code": "hospital",
+    "name": "Hospital"
+  },
+  {
+    "code": "hotel",
+    "name": "Hotel"
+  },
+  {
+    "code": "id-card",
+    "name": "Id Card"
+  },
+  {
+    "code": "id-card-lanyard",
+    "name": "Id Card Lanyard"
+  },
+  {
+    "code": "map-pin-check",
+    "name": "Map Pin Check"
+  },
+  {
+    "code": "map-pin-check-inside",
+    "name": "Map Pin Check Inside"
+  },
+  {
+    "code": "map-pin-minus",
+    "name": "Map Pin Minus"
+  },
+  {
+    "code": "map-pin-minus-inside",
+    "name": "Map Pin Minus Inside"
+  },
+  {
+    "code": "map-pin-off",
+    "name": "Map Pin Off"
+  },
+  {
+    "code": "map-pin-pen",
+    "name": "Map Pin Pen"
+  },
+  {
+    "code": "map-pin-plus",
+    "name": "Map Pin Plus"
+  },
+  {
+    "code": "map-pin-plus-inside",
+    "name": "Map Pin Plus Inside"
+  },
+  {
+    "code": "map-pinned",
+    "name": "Map Pinned"
+  },
+  {
+    "code": "package-x",
+    "name": "Package X"
+  },
+  {
+    "code": "piggy-bank",
+    "name": "Piggy Bank"
+  },
+  {
+    "code": "playing-card",
+    "name": "Playing Card"
+  },
+  {
+    "code": "playing-cards",
+    "name": "Playing Cards"
+  },
+  {
+    "code": "playing-cards-fan",
+    "name": "Playing Cards Fan"
+  },
+  {
+    "code": "ship-cargo",
+    "name": "Ship Cargo"
+  },
+  {
+    "code": "tool-case",
+    "name": "Tool Case"
+  },
+  {
+    "code": "user-round-stethoscope",
+    "name": "User Round Stethoscope"
+  },
+  {
+    "code": "armenian-dram",
+    "name": "Armenian Dram"
+  },
+  {
+    "code": "azerbaijani-manat",
+    "name": "Azerbaijani Manat"
+  },
+  {
+    "code": "badge-euro",
+    "name": "Badge Euro"
+  },
+  {
+    "code": "badge-japanese-yen",
+    "name": "Badge Japanese Yen"
+  },
+  {
+    "code": "balcony",
+    "name": "Balcony"
+  },
+  {
+    "code": "bangladeshi-taka",
+    "name": "Bangladeshi Taka"
+  },
+  {
+    "code": "belarusian-ruble",
+    "name": "Belarusian Ruble"
+  },
+  {
+    "code": "bitcoin",
+    "name": "Bitcoin"
+  },
+  {
+    "code": "blender",
+    "name": "Blender"
+  },
+  {
+    "code": "book",
+    "name": "Book"
+  },
+  {
+    "code": "book-a",
+    "name": "Book A"
+  },
+  {
+    "code": "book-audio",
+    "name": "Book Audio"
+  },
+  {
+    "code": "book-bookmark",
+    "name": "Book Bookmark"
+  },
+  {
+    "code": "book-check",
+    "name": "Book Check"
+  },
+  {
+    "code": "book-copy",
+    "name": "Book Copy"
+  },
+  {
+    "code": "book-dashed",
+    "name": "Book Dashed"
+  },
+  {
+    "code": "book-down",
+    "name": "Book Down"
+  },
+  {
+    "code": "book-exclamation-point",
+    "name": "Book Exclamation Point"
+  },
+  {
+    "code": "book-headphones",
+    "name": "Book Headphones"
+  },
+  {
+    "code": "book-image",
+    "name": "Book Image"
+  },
+  {
+    "code": "book-key",
+    "name": "Book Key"
+  },
+  {
+    "code": "book-minus",
+    "name": "Book Minus"
+  },
+  {
+    "code": "book-open",
+    "name": "Book Open"
+  },
+  {
+    "code": "book-open-check",
+    "name": "Book Open Check"
+  },
+  {
+    "code": "book-open-text",
+    "name": "Book Open Text"
+  },
+  {
+    "code": "book-plus",
+    "name": "Book Plus"
+  },
+  {
+    "code": "book-search",
+    "name": "Book Search"
+  },
+  {
+    "code": "book-text",
+    "name": "Book Text"
+  },
+  {
+    "code": "book-type",
+    "name": "Book Type"
+  },
+  {
+    "code": "book-up",
+    "name": "Book Up"
+  },
+  {
+    "code": "book-up-2",
+    "name": "Book Up 2"
+  },
+  {
+    "code": "briefcase-medical",
+    "name": "Briefcase Medical"
+  },
+  {
+    "code": "brush-cleaning",
+    "name": "Brush Cleaning"
+  },
+  {
+    "code": "building",
+    "name": "Building"
+  },
+  {
+    "code": "cable-car",
+    "name": "Cable Car"
+  },
+  {
+    "code": "cap",
+    "name": "Cap"
+  },
+  {
+    "code": "carets-from-axis-dashed-horizontal",
+    "name": "Carets From Axis Dashed Horizontal"
+  },
+  {
+    "code": "carets-from-axis-dashed-vertical",
+    "name": "Carets From Axis Dashed Vertical"
+  },
+  {
+    "code": "carets-from-axis-horizontal",
+    "name": "Carets From Axis Horizontal"
+  },
+  {
+    "code": "carets-from-axis-vertical",
+    "name": "Carets From Axis Vertical"
+  },
+  {
+    "code": "carets-to-axis-dashed-horizontal",
+    "name": "Carets To Axis Dashed Horizontal"
+  },
+  {
+    "code": "carets-to-axis-dashed-vertical",
+    "name": "Carets To Axis Dashed Vertical"
+  },
+  {
+    "code": "carets-to-axis-horizontal",
+    "name": "Carets To Axis Horizontal"
+  },
+  {
+    "code": "carets-to-axis-vertical",
+    "name": "Carets To Axis Vertical"
+  },
+  {
+    "code": "chef-hat",
+    "name": "Chef Hat"
+  },
+  {
+    "code": "chess-bishop",
+    "name": "Chess Bishop"
+  },
+  {
+    "code": "circle-dollar-sign",
+    "name": "Circle Dollar Sign"
+  },
+  {
+    "code": "circle-euro",
+    "name": "Circle Euro"
+  },
+  {
+    "code": "circle-pound-sterling",
+    "name": "Circle Pound Sterling"
+  },
+  {
+    "code": "dollar-sign",
+    "name": "Dollar Sign"
+  },
+  {
+    "code": "door-closed-package",
+    "name": "Door Closed Package"
+  },
+  {
+    "code": "emirati-dirham",
+    "name": "Emirati Dirham"
+  },
+  {
+    "code": "engine",
+    "name": "Engine"
+  },
+  {
+    "code": "euro",
+    "name": "Euro"
+  },
+  {
+    "code": "forklift",
+    "name": "Forklift"
+  },
+  {
+    "code": "georgian-lari",
+    "name": "Georgian Lari"
+  },
+  {
+    "code": "hand-coins",
+    "name": "Hand Coins"
+  },
+  {
+    "code": "heart-pulse",
+    "name": "Heart Pulse"
+  },
+  {
+    "code": "helicopter",
+    "name": "Helicopter"
+  },
+  {
+    "code": "house-cog",
+    "name": "House Cog"
+  },
+  {
+    "code": "house-heart",
+    "name": "House Heart"
+  },
+  {
+    "code": "house-plug",
+    "name": "House Plug"
+  },
+  {
+    "code": "house-plus",
+    "name": "House Plus"
+  },
+  {
+    "code": "indian-rupee",
+    "name": "Indian Rupee"
+  },
+  {
+    "code": "japanese-yen",
+    "name": "Japanese Yen"
+  },
+  {
+    "code": "kazakh-tenge",
+    "name": "Kazakh Tenge"
+  },
+  {
+    "code": "library",
+    "name": "Library"
+  },
+  {
+    "code": "library-big",
+    "name": "Library Big"
+  },
+  {
+    "code": "nepali-rupee",
+    "name": "Nepali Rupee"
+  },
+  {
+    "code": "nigerian-naira",
+    "name": "Nigerian Naira"
+  },
+  {
+    "code": "notebook-tabs",
+    "name": "Notebook Tabs"
+  },
+  {
+    "code": "package",
+    "name": "Package"
+  },
+  {
+    "code": "package-2",
+    "name": "Package 2"
+  },
+  {
+    "code": "package-arrow-bend-up-left",
+    "name": "Package Arrow Bend Up Left"
+  },
+  {
+    "code": "package-check",
+    "name": "Package Check"
+  },
+  {
+    "code": "package-minus",
+    "name": "Package Minus"
+  },
+  {
+    "code": "package-open",
+    "name": "Package Open"
+  },
+  {
+    "code": "package-pen",
+    "name": "Package Pen"
+  },
+  {
+    "code": "package-plus",
+    "name": "Package Plus"
+  },
+  {
+    "code": "package-question-mark",
+    "name": "Package Question Mark"
+  },
+  {
+    "code": "package-search",
+    "name": "Package Search"
+  },
+  {
+    "code": "pen-tool",
+    "name": "Pen Tool"
+  },
+  {
+    "code": "person-ellipse",
+    "name": "Person Ellipse"
+  },
+  {
+    "code": "philippine-peso",
+    "name": "Philippine Peso"
+  },
+  {
+    "code": "pound-sterling",
+    "name": "Pound Sterling"
+  },
+  {
+    "code": "receipt-pound-sterling",
+    "name": "Receipt Pound Sterling"
+  },
+  {
+    "code": "russian-ruble",
+    "name": "Russian Ruble"
+  },
+  {
+    "code": "salad",
+    "name": "Salad"
+  },
+  {
+    "code": "saudi-riyal",
+    "name": "Saudi Riyal"
+  },
+  {
+    "code": "shield-half",
+    "name": "Shield Half"
+  },
+  {
+    "code": "square-library",
+    "name": "Square Library"
+  },
+  {
+    "code": "swiss-franc",
+    "name": "Swiss Franc"
+  },
+  {
+    "code": "train-front",
+    "name": "Train Front"
+  },
+  {
+    "code": "train-front-tunnel",
+    "name": "Train Front Tunnel"
+  },
+  {
+    "code": "train-high-speed",
+    "name": "Train High Speed"
+  },
+  {
+    "code": "truck",
+    "name": "Truck"
+  },
+  {
+    "code": "truck-electric",
+    "name": "Truck Electric"
+  },
+  {
+    "code": "turkish-lira",
+    "name": "Turkish Lira"
+  },
+  {
+    "code": "university",
+    "name": "University"
+  },
+  {
+    "code": "virus",
+    "name": "Virus"
+  },
+  {
+    "code": "virus-off",
+    "name": "Virus Off"
+  },
+  {
+    "code": "activity",
+    "name": "Activity"
+  },
+  {
+    "code": "alarm-smoke",
+    "name": "Alarm Smoke"
+  },
+  {
+    "code": "apple",
+    "name": "Apple"
+  },
+  {
+    "code": "avocado",
+    "name": "Avocado"
+  },
+  {
+    "code": "backpack",
+    "name": "Backpack"
+  },
+  {
+    "code": "bacon",
+    "name": "Bacon"
+  },
+  {
+    "code": "baggage-claim",
+    "name": "Baggage Claim"
+  },
+  {
+    "code": "battery-plus",
+    "name": "Battery Plus"
+  },
+  {
+    "code": "beef",
+    "name": "Beef"
+  },
+  {
+    "code": "beef-off",
+    "name": "Beef Off"
+  },
+  {
+    "code": "bell-electric",
+    "name": "Bell Electric"
+  },
+  {
+    "code": "bone-fracture",
+    "name": "Bone Fracture"
+  },
+  {
+    "code": "bottle-wine",
+    "name": "Bottle Wine"
+  },
+  {
+    "code": "bowl-chopsticks",
+    "name": "Bowl Chopsticks"
+  },
+  {
+    "code": "box-dashed",
+    "name": "Box Dashed"
+  },
+  {
+    "code": "brain-cog",
+    "name": "Brain Cog"
+  },
+  {
+    "code": "bridge",
+    "name": "Bridge"
+  },
+  {
+    "code": "briefcase-conveyor-belt",
+    "name": "Briefcase Conveyor Belt"
+  },
+  {
+    "code": "briefcase-plus",
+    "name": "Briefcase Plus"
+  },
+  {
+    "code": "broccoli",
+    "name": "Broccoli"
+  },
+  {
+    "code": "bus",
+    "name": "Bus"
+  },
+  {
+    "code": "bus-front",
+    "name": "Bus Front"
+  },
+  {
+    "code": "cable",
+    "name": "Cable"
+  },
+  {
+    "code": "can-soda",
+    "name": "Can Soda"
+  },
+  {
+    "code": "circle-chevrons-left",
+    "name": "Circle Chevrons Left"
+  },
+  {
+    "code": "circle-chevrons-up",
+    "name": "Circle Chevrons Up"
+  },
+  {
+    "code": "coins",
+    "name": "Coins"
+  },
+  {
+    "code": "cooking-pot",
+    "name": "Cooking Pot"
+  },
+  {
+    "code": "cross",
+    "name": "Cross"
+  },
+  {
+    "code": "cuboid",
+    "name": "Cuboid"
+  },
+  {
+    "code": "currency",
+    "name": "Currency"
+  },
+  {
+    "code": "database-x",
+    "name": "Database X"
+  },
+  {
+    "code": "database-zap",
+    "name": "Database Zap"
+  },
+  {
+    "code": "diagram-sankey",
+    "name": "Diagram Sankey"
+  },
+  {
+    "code": "elevator",
+    "name": "Elevator"
+  },
+  {
+    "code": "ev-charger",
+    "name": "Ev Charger"
+  },
+  {
+    "code": "fish",
+    "name": "Fish"
+  },
+  {
+    "code": "fish-off",
+    "name": "Fish Off"
+  },
+  {
+    "code": "fish-symbol",
+    "name": "Fish Symbol"
+  },
+  {
+    "code": "flashlight",
+    "name": "Flashlight"
+  },
+  {
+    "code": "flashlight-off",
+    "name": "Flashlight Off"
+  },
+  {
+    "code": "folder-user",
+    "name": "Folder User"
+  },
+  {
+    "code": "globe-lock",
+    "name": "Globe Lock"
+  },
+  {
+    "code": "globe-x",
+    "name": "Globe X"
+  },
+  {
+    "code": "gpu",
+    "name": "Gpu"
+  },
+  {
+    "code": "hamburger",
+    "name": "Hamburger"
+  },
+  {
+    "code": "hand-platter",
+    "name": "Hand Platter"
+  },
+  {
+    "code": "handbag",
+    "name": "Handbag"
+  },
+  {
+    "code": "heart",
+    "name": "Heart"
+  },
+  {
+    "code": "house",
+    "name": "House"
+  },
+  {
+    "code": "house-arrow-left",
+    "name": "House Arrow Left"
+  },
+  {
+    "code": "house-arrow-right",
+    "name": "House Arrow Right"
+  },
+  {
+    "code": "house-wifi",
+    "name": "House Wifi"
+  },
+  {
+    "code": "houses",
+    "name": "Houses"
+  },
+  {
+    "code": "ice-cream-bowl",
+    "name": "Ice Cream Bowl"
+  },
+  {
+    "code": "iv-bag",
+    "name": "Iv Bag"
+  },
+  {
+    "code": "lamp-desk",
+    "name": "Lamp Desk"
+  },
+  {
+    "code": "locate",
+    "name": "Locate"
+  },
+  {
+    "code": "locate-fixed",
+    "name": "Locate Fixed"
+  },
+  {
+    "code": "locate-off",
+    "name": "Locate Off"
+  },
+  {
+    "code": "mango",
+    "name": "Mango"
+  },
+  {
+    "code": "microscope",
+    "name": "Microscope"
+  },
+  {
+    "code": "monitor-activity",
+    "name": "Monitor Activity"
+  },
+  {
+    "code": "moped",
+    "name": "Moped"
+  },
+  {
+    "code": "mosque",
+    "name": "Mosque"
+  },
+  {
+    "code": "motorbike",
+    "name": "Motorbike"
+  },
+  {
+    "code": "navigation",
+    "name": "Navigation"
+  },
+  {
+    "code": "navigation-off",
+    "name": "Navigation Off"
+  },
+  {
+    "code": "navigation-vertical",
+    "name": "Navigation Vertical"
+  }
+]

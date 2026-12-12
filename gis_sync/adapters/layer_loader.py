@@ -21,6 +21,7 @@ from qgis.core import (
     QgsRuleBasedRenderer,
     QgsSingleSymbolRenderer,
     QgsSimpleFillSymbolLayer,
+    QgsSimpleMarkerSymbolLayer,
     QgsSvgMarkerSymbolLayer,
     QgsJsonUtils,
     QgsLineSymbol,
@@ -35,7 +36,6 @@ from qgis.core import (
 from ..core.protocol import (
     DEFAULT_BOUNDARY_COLOR,
     OUTLINE_CATEGORY_DATASETS,
-    business_categories,
     classification_field,
     dataset_fields,
     field_options,
@@ -294,7 +294,7 @@ def create_empty_dataset_layer(dataset, name=None, year=None, barangay=None,
     if dataset == "business_permits":
         _apply_business_defaults(layer)
         # New business layer draws category markers too, so pins look right at once.
-        apply_business_markers(layer)
+        apply_business_markers(layer, classifications)
     return layer
 
 
@@ -507,9 +507,17 @@ BUSINESS_MARKERS_DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     "resources", "business_markers",
 )
+LUCIDE_ICONS_DIR = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "resources", "lucide_icons",
+)
+LUCIDE_WHITE_ICONS_DIR = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "resources", "lucide_icons_white",
+)
 
 
-def apply_business_markers(layer):
+def apply_business_markers(layer, classifications=None):
     """Show business permits as per-category pin markers, matching the web map.
 
     Each category draws with its bundled SVG marker (colored to the same palette
@@ -519,15 +527,29 @@ def apply_business_markers(layer):
     if layer.fields().indexFromName("category") < 0:
         return
     categories = []
-    for code in business_categories():
-        path = os.path.join(BUSINESS_MARKERS_DIR, code + ".svg")
+    for row in classifications or []:
+        code = str(row.get("code") or "")
+        icon = str(row.get("icon") or code)
+        if not code:
+            continue
+        path = os.path.join(LUCIDE_WHITE_ICONS_DIR, icon + ".svg")
         if not os.path.exists(path):
             continue
+        color = QColor(str(row.get("color") or "#3F5146"))
+        if not color.isValid():
+            color = QColor("#3F5146")
+        background = QgsSimpleMarkerSymbolLayer.create({
+            "name": "circle", "color": color.name(),
+            "outline_color": "#ffffff", "outline_width": "0.3", "size": "7",
+        })
         svg = QgsSvgMarkerSymbolLayer(path)
-        svg.setSize(7)
+        svg.setSize(4)
         symbol = QgsMarkerSymbol()
-        symbol.changeSymbolLayer(0, svg)
-        categories.append(QgsRendererCategory(code, symbol, code.title()))
+        symbol.changeSymbolLayer(0, background)
+        symbol.appendSymbolLayer(svg)
+        categories.append(QgsRendererCategory(
+            code, symbol, str(row.get("name") or code)
+        ))
     if not categories:
         return
     layer.setRenderer(QgsCategorizedSymbolRenderer("category", categories))

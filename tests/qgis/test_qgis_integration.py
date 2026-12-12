@@ -5,7 +5,16 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from qgis.PyQt.QtWidgets import QMainWindow, QMessageBox, QTabWidget
+from qgis.PyQt.QtCore import Qt
+from qgis.PyQt.QtGui import QIcon
+from qgis.PyQt.QtWidgets import (
+    QAbstractItemView,
+    QListView,
+    QMainWindow,
+    QMessageBox,
+    QTableWidgetItem,
+    QTabWidget,
+)
 from qgis.core import (
     QgsApplication,
     QgsFeature,
@@ -25,6 +34,7 @@ from gis_sync.adapters.layer_loader import (
 from gis_sync.plugin import GisSyncPlugin
 from gis_sync.core.protocol import field_options
 from gis_sync.ui.sync_dock import GisSyncDock
+from gis_sync.ui.sync_dock import classification_field as dock_classification_field
 
 
 QGIS_APP = None
@@ -332,14 +342,43 @@ class LayerLoaderTest(unittest.TestCase):
         from gis_sync.adapters.layer_loader import apply_business_markers
         from gis_sync.core.protocol import business_categories
 
-        layer = create_empty_dataset_layer("business_permits")
-        apply_business_markers(layer)
+        icon_codes = (
+            "coffee", "utensils", "croissant", "shopping-basket", "store",
+            "pill", "stethoscope", "bed-double", "landmark", "graduation-cap",
+            "wrench", "fuel", "factory", "warehouse", "briefcase-business",
+            "sprout", "clapperboard", "map-pin",
+        )
+        classifications = [
+            {"code": code, "name": code.title(), "icon": icon}
+            for code, icon in zip(business_categories(), icon_codes)
+        ]
+        layer = create_empty_dataset_layer(
+            "business_permits", classifications=classifications
+        )
+        apply_business_markers(layer, classifications)
         renderer = layer.renderer()
         self.assertEqual("category", renderer.classAttribute())
         values = {category.value() for category in renderer.categories()}
         # Every business category has a bundled marker.
         self.assertEqual(set(business_categories()), values)
         self.assertEqual(18, len(values))
+
+    def test_business_classification_bank_can_switch_marker_icon(self):
+        from gis_sync.adapters.layer_loader import apply_business_markers
+
+        layer = create_empty_dataset_layer("business_permits")
+        apply_business_markers(layer, [{"code": "cafe", "icon": "utensils"}])
+        category = next(
+            item for item in layer.renderer().categories()
+            if item.value() == "cafe"
+        )
+        self.assertTrue(
+            category.symbol().symbolLayer(1).path().endswith("utensils.svg")
+        )
+        icon_path = category.symbol().symbolLayer(1).path()
+        with open(icon_path, "r", encoding="utf-8") as stream:
+            self.assertIn("#ffffff", stream.read())
+        self.assertEqual("#3f5146", category.symbol().symbolLayer(0).color().name())
 
     def test_business_category_uses_central_hub_value_map(self):
         layer = create_empty_dataset_layer(
@@ -902,6 +941,80 @@ class PluginLifecycleTest(unittest.TestCase):
         dock.cleanup()
         dock.deleteLater()
 
+    def test_classification_hazards_fallback_hides_business_icon_editor(self):
+        dock = GisSyncDock(self.iface)
+        dock.classification_banks = [
+            {"id": "hazards", "label": "Hazards"},
+            {"id": "business_permits", "label": "Business Permits"},
+        ]
+        dock.classification_family_combo.setCurrentIndex(
+            dock.classification_family_combo.findData("business_permits")
+        )
+        dock._classification_family_changed()
+        self.assertFalse(dock.classification_icon_field.isHidden())
+        self.assertEqual("Icon", dock.classification_table.horizontalHeaderItem(2).text())
+
+        dock.classification_family_combo.setCurrentIndex(
+            dock.classification_family_combo.findData("hazards")
+        )
+        dock._classification_family_changed()
+        self.assertEqual(1, dock.classification_bank_combo.count())
+        self.assertEqual("hazards", dock.classification_bank_combo.currentData())
+        self.assertTrue(dock.classification_icon_field.isHidden())
+        self.assertEqual("Color", dock.classification_table.horizontalHeaderItem(2).text())
+        dock.cleanup()
+        dock.deleteLater()
+
+    def test_business_icon_picker_tracks_dynamic_icon_data(self):
+        dock = GisSyncDock(self.iface)
+        picker = dock.classification_icon_combo
+        picker.clear()
+        picker.addItem(QIcon(), "Coffee", "coffee")
+        picker.addItem(QIcon(), "Store", "store")
+        picker.setCurrentIndex(picker.findData("store"))
+        self.assertEqual("store", picker.currentData())
+        self.assertEqual("Store", picker.button.text())
+        dock.cleanup()
+        dock.deleteLater()
+
+    def test_classification_preview_table_cannot_be_typed_into(self):
+        dock = GisSyncDock(self.iface)
+        self.assertEqual(
+            QAbstractItemView.NoEditTriggers,
+            dock.classification_table.editTriggers(),
+        )
+        item = QTableWidgetItem("preview only")
+        item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+        dock.classification_table.setRowCount(1)
+        dock.classification_table.setItem(0, 0, item)
+        self.assertFalse(item.flags() & Qt.ItemIsEditable)
+        dock.cleanup()
+        dock.deleteLater()
+
+    def test_live_edit_rendering_helper_is_available(self):
+        self.assertEqual("classification", dock_classification_field("clup"))
+        self.assertIsNone(dock_classification_field("business_permits"))
+
+    def test_downloaded_business_layer_fetches_its_style_bank(self):
+        class ClassificationClient(object):
+            def classifications(self, bank=None):
+                return {"classifications": [{
+                    "bank": bank, "code": "cafe", "name": "Cafe",
+                    "icon": "coffee", "color": "#8B5E3C",
+                }]}
+
+            def disconnect(self):
+                pass
+
+        dock = GisSyncDock(self.iface)
+        dock.client = ClassificationClient()
+        rows = dock._layer_classifications("business_permits")
+        self.assertEqual("coffee", rows[0]["icon"])
+        self.assertEqual("#8B5E3C", rows[0]["color"])
+        self.assertEqual(rows, dock.classification_terms_by_bank["business_permits"])
+        dock.cleanup()
+        dock.deleteLater()
+
     def test_create_tab_barangay_picker_follows_mode(self):
         dock = GisSyncDock(self.iface)
         dock.create_dataset_combo.setCurrentIndex(
@@ -932,7 +1045,8 @@ class PluginLifecycleTest(unittest.TestCase):
         self.assertFalse(dock.download_parcel_scope_field.isHidden())
         self.assertTrue(dock.download_barangay_field.isHidden())
         self.assertTrue(dock.download_year_field.isHidden())
-        self.assertTrue(dock.download_revision_field.isHidden())
+        self.assertFalse(dock.download_revision_field.isHidden())
+        self.assertFalse(dock.revision_combo.isEnabled())
         self.assertIsNone(dock._download_barangay())
         self.assertEqual("current", dock.revision_combo.currentData())
         self.assertEqual(
@@ -1018,6 +1132,8 @@ class PluginLifecycleTest(unittest.TestCase):
         )
         self.assertTrue(dock._download_has_data)
         self.assertEqual("2019 — Version 6 (current)", dock.revision_combo.currentText())
+        self.assertFalse(dock.download_revision_field.isHidden())
+        self.assertFalse(dock.revision_combo.isEnabled())
         self.assertTrue(dock.load_button.isEnabled())
 
         dock.client = None
@@ -1052,12 +1168,21 @@ class PluginLifecycleTest(unittest.TestCase):
         self.assertEqual(2, len(dock._versions))
         self.assertEqual("hazards:2026:2", dock.revision_combo.currentData())
         self.assertEqual("2026 — Version 2 (current)", dock.revision_combo.currentText())
-        self.assertEqual(2, dock.revision_combo.count())
-        self.assertEqual("2026 — Version 1", dock.revision_combo.itemText(1))
+        self.assertEqual(1, dock.revision_combo.count())
+        self.assertFalse(dock.download_revision_field.isHidden())
+        self.assertFalse(dock.revision_combo.isEnabled())
 
         dock.year_combo.setCurrentIndex(dock.year_combo.findData(2026))
+        self.assertFalse(dock.download_revision_field.isHidden())
+        self.assertTrue(dock.revision_combo.isEnabled())
         self.assertEqual("Version 2 (current)", dock.revision_combo.itemText(0))
         self.assertEqual("Version 1", dock.revision_combo.itemText(1))
+
+        dock.year_combo.setCurrentIndex(dock.year_combo.findData(None))
+        self.assertFalse(dock.download_revision_field.isHidden())
+        self.assertFalse(dock.revision_combo.isEnabled())
+        self.assertEqual(1, dock.revision_combo.count())
+        self.assertEqual("hazards:2026:2", dock.revision_combo.currentData())
 
         dock.client = None
         dock.cleanup()

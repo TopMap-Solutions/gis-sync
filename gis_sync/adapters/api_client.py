@@ -41,6 +41,17 @@ class CentralHubClient(object):
     def _request(self, method, path, body=None, query=None, authenticated=True):
         request = QNetworkRequest(QUrl(self._url(path, query)))
         request.setRawHeader(QByteArray(b"Accept"), QByteArray(b"application/json"))
+        # Classification edits and newly published versions must be visible on
+        # the very next refresh. QGIS's shared network manager may otherwise
+        # satisfy a GET from its disk cache immediately after a successful POST.
+        request.setRawHeader(
+            QByteArray(b"Cache-Control"), QByteArray(b"no-cache, no-store")
+        )
+        request.setAttribute(
+            QNetworkRequest.CacheLoadControlAttribute,
+            QNetworkRequest.AlwaysNetwork,
+        )
+        request.setAttribute(QNetworkRequest.CacheSaveControlAttribute, False)
         if authenticated:
             if not self.access_token:
                 raise ApiError("Connect to Central Hub first.", status=401)
