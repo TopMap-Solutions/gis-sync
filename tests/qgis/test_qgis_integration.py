@@ -121,9 +121,16 @@ class LayerLoaderTest(unittest.TestCase):
         names = [field.name() for field in layer.fields()]
         self.assertEqual("parcel_id", names[0])
         self.assertIn("owner_name", names)
-        self.assertIn("area_sqm", names)
+        self.assertIn("area_auto_sqm", names)
+        self.assertIn("area_declared", names)
+        self.assertIn("assessed_value", names)
         parcel_index = layer.fields().indexFromName("parcel_id")
+        auto_area = layer.fields().indexFromName("area_auto_sqm")
+        year_index = layer.fields().indexFromName("year")
         self.assertEqual("Parcel ID *", layer.attributeAlias(parcel_index))
+        self.assertTrue(layer.editFormConfig().readOnly(auto_area))
+        self.assertTrue(layer.editFormConfig().readOnly(year_index))
+        self.assertIn("transform($geometry", layer.defaultValueDefinition(auto_area).expression())
         self.assertEqual("parcels", layer.customProperty("gis-sync/dataset"))
 
     def test_clup_layer_defaults_plan_year_and_leaves_id_to_backend(self):
@@ -224,7 +231,7 @@ class LayerLoaderTest(unittest.TestCase):
             }],
         }
         layer = load_feature_collection("Central Hub · FLUP", collection, dataset="clup")
-        index = layer.fields().indexFromName("classification")
+        index = layer.fields().indexFromName("zone_name")
         setup = layer.editorWidgetSetup(index)
 
         self.assertEqual("UniqueValues", setup.type())
@@ -237,7 +244,7 @@ class LayerLoaderTest(unittest.TestCase):
                 {"code": "production", "name": "Production Forest"},
             ],
         )
-        index = layer.fields().indexFromName("classification")
+        index = layer.fields().indexFromName("zone_name")
         setup = layer.editorWidgetSetup(index)
         self.assertEqual("ValueMap", setup.type())
         self.assertIn(
@@ -445,6 +452,144 @@ class LayerLoaderTest(unittest.TestCase):
             index = layer.fields().indexFromName(field)
             self.assertEqual("Hidden", layer.editorWidgetSetup(index).type())
             self.assertFalse(layer.defaultValueDefinition(index).expression())
+
+    def test_parcel_classification_fields_are_hidden_from_form_and_table(self):
+        collection = {
+            "type": "FeatureCollection",
+            "features": [{
+                "type": "Feature",
+                "id": "P-1",
+                "geometry": {
+                    "type": "Polygon",
+                    "coordinates": [[[125, 7], [125, 7.01], [125.01, 7], [125, 7]]],
+                },
+                "properties": {
+                    "land_class": "Agricultural",
+                    "land_use": "Agricultural",
+                    "classification": "Agricultural",
+                    "year": 2026,
+                },
+            }],
+        }
+        layer = load_feature_collection("Central Hub parcels", collection, dataset="parcels")
+        hidden_columns = {
+            column.name
+            for column in layer.attributeTableConfig().columns()
+            if column.hidden
+        }
+        for name in ("land_class", "land_use", "classification"):
+            index = layer.fields().indexFromName(name)
+            self.assertEqual("Hidden", layer.editorWidgetSetup(index).type())
+            self.assertIn(name, hidden_columns)
+
+    def test_clup_table_hides_duplicate_and_transport_columns(self):
+        classifications = [
+            {"code": "z-agri", "name": "Agricultural Zone", "color": "#AED581"},
+            {"code": "z-res", "name": "Residential Zone", "color": "#FBC02D"},
+        ]
+        collection = {
+            "type": "FeatureCollection",
+            "features": [{
+                "type": "Feature",
+                "id": "clup-1",
+                "geometry": {
+                    "type": "Polygon",
+                    "coordinates": [[[125, 7], [125, 7.01], [125.01, 7], [125, 7]]],
+                },
+                "properties": {
+                    "zone_code": "z-agri",
+                    "zone_name": "Agricultural Zone",
+                    "classification": "Agricultural Zone",
+                    "ordinance_no": "ORD-1",
+                    "year": 2026,
+                    "classification_code": "z-agri",
+                    "classification_name": "Agricultural Zone",
+                    "classification_color": "#AED581",
+                    "effective_on": "2026-01-01",
+                },
+            }],
+        }
+        layer = load_feature_collection(
+            "Central Hub CLUP", collection, dataset="clup",
+            classifications=classifications,
+        )
+        hidden_columns = {
+            column.name
+            for column in layer.attributeTableConfig().columns()
+            if column.hidden
+        }
+        self.assertTrue({
+            "classification", "classification_code", "classification_name",
+            "classification_color", "effective_on",
+        }.issubset(hidden_columns))
+        self.assertNotIn("zone_code", hidden_columns)
+        self.assertNotIn("zone_name", hidden_columns)
+        classification = layer.fields().indexFromName("classification")
+        self.assertEqual("Hidden", layer.editorWidgetSetup(classification).type())
+        zone_name = layer.fields().indexFromName("zone_name")
+        zone_code = layer.fields().indexFromName("zone_code")
+        self.assertEqual("ValueMap", layer.editorWidgetSetup(zone_name).type())
+        self.assertTrue(layer.editFormConfig().readOnly(zone_code))
+        feature = next(layer.getFeatures())
+        layer.startEditing()
+        layer.changeAttributeValue(feature.id(), zone_name, "Residential Zone")
+        changed = layer.getFeature(feature.id())
+        self.assertEqual("z-res", changed["zone_code"])
+        self.assertEqual("Residential Zone", changed["classification"])
+        self.assertEqual("#FBC02D", changed["classification_color"])
+
+    def test_hazard_table_classification_dropdown_populates_hidden_fields(self):
+        classifications = [
+            {"code": "flood-low", "name": "Flood — Low Susceptibility",
+             "color": "#BBDEFB"},
+            {"code": "flood-mod", "name": "Flood — Moderate Susceptibility",
+             "color": "#42A5F5"},
+        ]
+        collection = {
+            "type": "FeatureCollection",
+            "features": [{
+                "type": "Feature",
+                "id": "hazard-1",
+                "geometry": {
+                    "type": "Polygon",
+                    "coordinates": [[[125, 7], [125, 7.01], [125.01, 7], [125, 7]]],
+                },
+                "properties": {
+                    "classification_code": "flood-low",
+                    "hazard_type": "flood",
+                    "severity": 1,
+                    "classification_name": "Flood — Low Susceptibility",
+                    "classification_color": "#BBDEFB",
+                    "category": "flood",
+                    "name": "Flood — Low Susceptibility",
+                    "reference": "Synthetic source",
+                    "year": 2026,
+                },
+            }],
+        }
+        layer = load_feature_collection(
+            "Central Hub hazards", collection, dataset="hazards",
+            classifications=classifications,
+        )
+        code_index = layer.fields().indexFromName("classification_code")
+        self.assertEqual("ValueMap", layer.editorWidgetSetup(code_index).type())
+        hidden_columns = {
+            column.name
+            for column in layer.attributeTableConfig().columns()
+            if column.hidden
+        }
+        self.assertTrue({
+            "hazard_type", "severity", "classification_name",
+            "classification_color", "category", "name", "reference",
+        }.issubset(hidden_columns))
+        feature = next(layer.getFeatures())
+        layer.startEditing()
+        layer.changeAttributeValue(feature.id(), code_index, "flood-mod")
+        changed = layer.getFeature(feature.id())
+        self.assertEqual("flood", changed["hazard_type"])
+        self.assertEqual(2, changed["severity"])
+        self.assertEqual("Flood — Moderate Susceptibility", changed["classification_name"])
+        self.assertEqual("#42A5F5", changed["classification_color"])
 
 
 class FeatureExtractionTest(unittest.TestCase):

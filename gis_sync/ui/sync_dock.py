@@ -640,14 +640,14 @@ class GisSyncDock(QDockWidget):
             self._classification_family_changed
         )
         self._add_field(
-            classifications_layout, "Classification family",
+            classifications_layout, "Classification",
             self.classification_family_combo,
         )
         self.classification_bank_combo = QComboBox()
         self.classification_bank_combo.currentIndexChanged.connect(
             self.refresh_classifications
         )
-        self._add_field(classifications_layout, "Bank", self.classification_bank_combo)
+        self._add_field(classifications_layout, "Type", self.classification_bank_combo)
         self.classification_table = QTableWidget(0, 3)
         self.classification_table.setHorizontalHeaderLabels(
             ["Code", "Name", "Color"]
@@ -655,7 +655,7 @@ class GisSyncDock(QDockWidget):
         self.classification_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.classification_table.setSelectionMode(QTableWidget.SingleSelection)
         # The grid is a bank preview/selector. Changes belong in the explicit
-        # Code, Standard name, Icon, and Color controls below it; allowing cell
+        # Code, Name, Icon, and Color controls below it; allowing cell
         # editing can leave stray text painted over the color swatch.
         self.classification_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.classification_table.horizontalHeader().setSectionResizeMode(
@@ -694,7 +694,7 @@ class GisSyncDock(QDockWidget):
         color_layout.addWidget(self.classification_color_button)
         color_layout.addWidget(self.classification_color_edit, 1)
         self._add_field(classifications_layout, "Code", self.classification_code_edit)
-        self._add_field(classifications_layout, "Standard name", self.classification_name_edit)
+        self._add_field(classifications_layout, "Name", self.classification_name_edit)
         self.classification_icon_field = self._add_field(
             classifications_layout, "Icon", self.classification_icon_combo
         )
@@ -1569,7 +1569,9 @@ class GisSyncDock(QDockWidget):
             layer = load_feature_collection(
                 name, collection, dataset=dataset,
                 choices=self.field_options.get(dataset),
-                classifications=self._layer_classifications(dataset, plan_type),
+                classifications=self._layer_classifications(
+                    dataset, plan_type, hazard_category
+                ),
             )
             layer.setCustomProperty("gis-sync/dataset", dataset)
             layer.setCustomProperty("gis-sync/revision", str(revision))
@@ -1740,7 +1742,7 @@ class GisSyncDock(QDockWidget):
             return self.create_plan_combo.currentData()
         return None
 
-    def _layer_classifications(self, dataset, plan_type=None):
+    def _layer_classifications(self, dataset, plan_type=None, hazard_category=None):
         """Return the active plan bank for QGIS's classification dropdown."""
         if self.client is None:
             return []
@@ -1748,15 +1750,28 @@ class GisSyncDock(QDockWidget):
             bank = plan_type or "clup"
         elif dataset == "business_permits":
             bank = "business_permits"
+        elif dataset == "hazards":
+            bank = "hazards"
         else:
             return []
         cached = self.classification_terms_by_bank.get(bank)
         if cached:
-            return list(cached)
+            rows = list(cached)
+            if dataset == "hazards" and hazard_category:
+                rows = [
+                    row for row in rows
+                    if self._hazard_term_category(row) == hazard_category
+                ]
+            return rows
         try:
             payload = self.client.classifications(bank=bank)
             rows = payload.get("classifications", [])
             self.classification_terms_by_bank[bank] = list(rows)
+            if dataset == "hazards" and hazard_category:
+                rows = [
+                    row for row in rows
+                    if self._hazard_term_category(row) == hazard_category
+                ]
             return rows
         except ApiError as exc:
             self._message(str(exc), Qgis.Warning)
@@ -1799,7 +1814,9 @@ class GisSyncDock(QDockWidget):
             dataset, year=year, barangay=barangay, plan_type=plan_type,
             hazard_category=hazard_category,
             choices=self.field_options.get(dataset),
-            classifications=self._layer_classifications(dataset, plan_type),
+            classifications=self._layer_classifications(
+                dataset, plan_type, hazard_category
+            ),
         )
         self.active_layer_id = layer.id()
         self._activate_layer(layer)

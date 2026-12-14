@@ -104,12 +104,20 @@ def load_feature_collection(name, collection, dataset=None, default_geometry="No
             classifications=classifications,
         )
         schema_names = set(item[0] for item in schema)
+        hidden_table_fields = set()
         for field in layer.fields():
             if field.name() not in schema_names:
                 # API metadata is useful for round-tripping but is owned by the
                 # server and must not clutter an append/edit attribute form.
                 index = layer.fields().indexFromName(field.name())
                 layer.setEditorWidgetSetup(index, QgsEditorWidgetSetup("Hidden", {}))
+                hidden_table_fields.add(field.name())
+        if dataset == "clup":
+            # Zone Name is the staff-facing table value. Classification remains
+            # an editable form dropdown, but showing both columns repeats the
+            # same canonical label for nearly every district.
+            hidden_table_fields.add("classification")
+        _hide_attribute_table_fields(layer, hidden_table_fields)
         if dataset == "business_permits":
             _apply_business_defaults(layer)
     qgs_features = []
@@ -230,6 +238,16 @@ def apply_edit_defaults(layer, dataset, year=None):
         year_index = layer.fields().indexFromName("year")
         if year_index >= 0:
             layer.setDefaultValueDefinition(year_index, QgsDefaultValue(str(int(year))))
+    if dataset == "parcels":
+        area_index = layer.fields().indexFromName("area_auto_sqm")
+        if area_index >= 0:
+            layer.setDefaultValueDefinition(
+                area_index,
+                QgsDefaultValue(
+                    "area(transform($geometry, 'EPSG:4326', 'EPSG:3857'))",
+                    True,
+                ),
+            )
     expression = identifier_default_expression(dataset)
     if expression:
         id_name = identity_field(dataset)
@@ -300,6 +318,7 @@ def create_empty_dataset_layer(dataset, name=None, year=None, barangay=None,
 
 def _configure_data_entry(layer, dataset, schema, choices, classifications=None):
     """Apply readable aliases and practical QGIS attribute-form widgets."""
+    hidden_table_fields = set()
     for name, label, kind, required in schema:
         index = layer.fields().indexFromName(name)
         if index < 0:
@@ -316,7 +335,35 @@ def _configure_data_entry(layer, dataset, schema, choices, classifications=None)
             # features leave it blank; Central Hub assigns the UID on acceptance.
             layer.setEditorWidgetSetup(index, QgsEditorWidgetSetup("Hidden", {}))
             continue
-        if name == classification_field(dataset):
+        if kind == "hidden":
+            layer.setEditorWidgetSetup(index, QgsEditorWidgetSetup("Hidden", {}))
+            hidden_table_fields.add(name)
+        elif kind == "readonly":
+            form_config = layer.editFormConfig()
+            form_config.setReadOnly(index, True)
+            layer.setEditFormConfig(form_config)
+        elif kind == "zoning_classification":
+            values = [
+                (str(row.get("name")), str(row.get("name")))
+                for row in (classifications or []) if row.get("name")
+            ]
+            if values:
+                setup = QgsEditorWidgetSetup("ValueMap", _value_map_config(values))
+            else:
+                setup = QgsEditorWidgetSetup("UniqueValues", {"Editable": True})
+            layer.setEditorWidgetSetup(index, setup)
+        elif kind == "hazard_classification":
+            values = [
+                (str(row.get("name")), str(row.get("code")))
+                for row in (classifications or [])
+                if row.get("code") and row.get("name")
+            ]
+            layer.setEditorWidgetSetup(
+                index, QgsEditorWidgetSetup(
+                    "ValueMap", _value_map_config(values)
+                )
+            )
+        elif name == classification_field(dataset):
             values = [
                 (str(row.get("name")), str(row.get("name")))
                 for row in (classifications or []) if row.get("name")
@@ -353,6 +400,138 @@ def _configure_data_entry(layer, dataset, schema, choices, classifications=None)
                     "Range", {"Min": 1900, "Max": 2200, "Step": 1, "Precision": 0}
                 )
             )
+        if name == "year":
+            # Version years are selected in the dock. They remain visible for
+            # context but cannot drift feature-by-feature in the QGIS table.
+            form_config = layer.editFormConfig()
+            form_config.setReadOnly(index, True)
+            layer.setEditFormConfig(form_config)
+    if dataset == "parcels":
+        # Older API responses also carry these compatibility aliases. Keep all
+        # three values available for round trips, but do not duplicate CLUP-like
+        # classification columns in the parcel attribute table.
+        hidden_table_fields.update(("land_use", "classification", "land_class"))
+    if dataset == "hazards":
+        _bind_hazard_classification(layer, classifications or [])
+    if dataset == "clup":
+        _bind_zoning_classification(layer, classifications or [])
+    if hidden_table_fields:
+        _hide_attribute_table_fields(layer, hidden_table_fields)
+
+
+def _hide_attribute_table_fields(layer, field_names):
+    """Hide transport/form-only fields without removing round-trip values."""
+    names = set(field_names)
+    if not names:
+        return
+    config = layer.attributeTableConfig()
+    columns = config.columns()
+    for column in columns:
+        if column.name in names:
+            column.hidden = True
+    config.setColumns(columns)
+    layer.setAttributeTableConfig(config)
+
+
+def _hazard_classification_values(row):
+    """Return category/severity metadata encoded by a hazard bank term."""
+    code = str(row.get("code") or "").lower()
+    if code.startswith("flood-"):
+        category = "flood"
+    elif code.startswith(("lsl-", "landslide-")):
+        category = "landslide"
+    elif code.startswith(("ss-", "storm-surge-")):
+        category = "storm_surge"
+    elif code.startswith(("gs-", "ground-shaking-")):
+        category = "ground_shaking"
+    else:
+        category = row.get("category")
+    suffix = code.rsplit("-", 1)[-1]
+    severity = row.get("severity") or {
+        "low": 1, "mod": 2, "moderate": 2, "high": 3, "very-high": 4,
+    }.get(suffix, 1)
+    return category, severity
+
+
+def _bind_hazard_classification(layer, classifications):
+    """Populate hidden hazard fields when a bank classification is selected."""
+    by_code = dict(
+        (str(row.get("code")), row)
+        for row in classifications if row.get("code")
+    )
+    code_index = layer.fields().indexFromName("classification_code")
+    target_indexes = dict(
+        (name, layer.fields().indexFromName(name))
+        for name in (
+            "hazard_type", "severity", "classification_name",
+            "classification_color",
+        )
+    )
+    if code_index < 0 or not by_code:
+        return
+    updating = [False]
+
+    def populate(feature_id, field_index, value):
+        if updating[0] or field_index != code_index:
+            return
+        row = by_code.get(str(value))
+        if row is None:
+            return
+        category, severity = _hazard_classification_values(row)
+        values = {
+            "hazard_type": category,
+            "severity": severity,
+            "classification_name": row.get("name"),
+            "classification_color": row.get("color"),
+        }
+        updating[0] = True
+        try:
+            for name, new_value in values.items():
+                target = target_indexes[name]
+                if target >= 0:
+                    layer.changeAttributeValue(feature_id, target, new_value)
+        finally:
+            updating[0] = False
+
+    layer.attributeValueChanged.connect(populate)
+
+
+def _bind_zoning_classification(layer, classifications):
+    """Keep zone code and hidden metadata aligned with the chosen zone name."""
+    by_name = dict(
+        (str(row.get("name")), row)
+        for row in classifications if row.get("name")
+    )
+    name_index = layer.fields().indexFromName("zone_name")
+    targets = dict(
+        (name, layer.fields().indexFromName(name))
+        for name in ("zone_code", "classification", "classification_color")
+    )
+    if name_index < 0 or not by_name:
+        return
+    updating = [False]
+
+    def populate(feature_id, field_index, value):
+        if updating[0] or field_index != name_index:
+            return
+        row = by_name.get(str(value))
+        if row is None:
+            return
+        values = {
+            "zone_code": row.get("code"),
+            "classification": row.get("name"),
+            "classification_color": row.get("color"),
+        }
+        updating[0] = True
+        try:
+            for name, new_value in values.items():
+                target = targets[name]
+                if target >= 0:
+                    layer.changeAttributeValue(feature_id, target, new_value)
+        finally:
+            updating[0] = False
+
+    layer.attributeValueChanged.connect(populate)
 
 
 def _apply_business_defaults(layer):

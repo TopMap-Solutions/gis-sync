@@ -6,6 +6,7 @@ from gis_sync.core.protocol import (
     boundaries_capability,
     build_diff_submission,
     build_submission,
+    dataset_fields,
     diff_change_count,
     features_fingerprint,
     field_options,
@@ -48,10 +49,16 @@ def _parcel_feature(parcel_id="PARCEL-1", **overrides):
     properties = {
         "parcel_id": parcel_id,
         "pin": "099-01-001-01-001",
+        "lot_number": "12-A",
+        "block_number": "7",
+        "survey_plan_number": "PSD-11-000001",
+        "title_type": "TCT",
+        "title_number": "T-10001",
         "owner_name": "Synthetic Owner",
         "barangay_name": "Synthetic Barangay",
-        "land_use": "Residential",
-        "area_sqm": 450.5,
+        "land_class": "Residential",
+        "area_declared": 450.5,
+        "assessed_value": 125000.5,
         "year": 2026,
         "source_ref": "must-not-upload",
     }
@@ -203,6 +210,23 @@ class SubmissionProtocolTest(unittest.TestCase):
             {"parcels"}, submission_datasets(self._caps(datasets=("parcels",)))
         )
 
+    def test_parcel_form_uses_canonical_cadastral_fields(self):
+        fields = {
+            name: label
+            for name, label, _kind, _required in dataset_fields("parcels")
+        }
+        self.assertEqual("Lot Number", fields["lot_number"])
+        self.assertEqual("Block Number", fields["block_number"])
+        self.assertEqual("Survey Plan", fields["survey_plan_number"])
+        self.assertEqual("Title Type", fields["title_type"])
+        self.assertEqual("Title Number", fields["title_number"])
+        self.assertEqual("FLUP", fields["flup_land_use"])
+        self.assertEqual("CLUP", fields["clup_land_use"])
+        self.assertEqual("Zoning Ordinance", fields["zoning_ordinance"])
+        self.assertNotIn("arp_no", fields)
+        self.assertNotIn("title_no", fields)
+        self.assertEqual("Land Classification", fields["land_class"])
+
     def test_all_central_hub_datasets_can_be_capability_gated_for_drafts(self):
         self.assertEqual(
             {"parcels", "buildings", "clup", "hazards", "business_permits"},
@@ -238,7 +262,13 @@ class SubmissionProtocolTest(unittest.TestCase):
         )
         properties = payload["features"]["features"][0]["properties"]
         self.assertEqual("PARCEL-1", properties["parcel_id"])
-        self.assertEqual(450.5, properties["area_sqm"])
+        self.assertEqual(450.5, properties["area_declared"])
+        self.assertEqual(125000.5, properties["assessed_value"])
+        self.assertEqual("12-A", properties["lot_number"])
+        self.assertEqual("7", properties["block_number"])
+        self.assertEqual("PSD-11-000001", properties["survey_plan_number"])
+        self.assertEqual("TCT", properties["title_type"])
+        self.assertEqual("T-10001", properties["title_number"])
         self.assertNotIn("source_ref", properties)
         self.assertEqual("Apokon", payload["barangay"])
 
@@ -279,7 +309,7 @@ class SubmissionProtocolTest(unittest.TestCase):
     def test_parcel_submission_validates_identity_and_values(self):
         with self.assertRaises(ProtocolError):
             build_submission(
-                "parcels", "current", [_parcel_feature(area_sqm=-1)], barangay="Apokon"
+                "parcels", "current", [_parcel_feature(area_declared=-1)], barangay="Apokon"
             )
         with self.assertRaises(ProtocolError):
             build_submission(
