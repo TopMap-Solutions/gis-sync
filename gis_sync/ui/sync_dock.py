@@ -700,12 +700,18 @@ class GisSyncDock(QDockWidget):
         )
         self._add_field(classifications_layout, "Color", color_editor)
         classification_actions = QHBoxLayout()
-        self.classification_save_button = QPushButton("Add / update")
+        self.classification_new_button = QPushButton("New")
+        self.classification_new_button.setToolTip(
+            "Clear the selected classification and start a new one"
+        )
+        self.classification_new_button.clicked.connect(self.new_classification)
+        self.classification_save_button = QPushButton("Update")
         self.classification_save_button.clicked.connect(self.save_classification)
         self.classification_remove_button = QPushButton("Remove")
         self.classification_remove_button.clicked.connect(
             self.remove_classification
         )
+        classification_actions.addWidget(self.classification_new_button)
         classification_actions.addWidget(self.classification_save_button)
         classification_actions.addWidget(self.classification_remove_button)
         classifications_layout.addLayout(classification_actions)
@@ -1157,6 +1163,17 @@ class GisSyncDock(QDockWidget):
             self.classification_color_edit.setText(color.name().upper())
             self.classification_color_button.setColor(color)
 
+    def new_classification(self):
+        """Deselect the preview row and reset the editor for a new term."""
+        self.classification_table.clearSelection()
+        self.classification_table.setCurrentCell(-1, -1)
+        self.classification_code_edit.clear()
+        self.classification_name_edit.clear()
+        self.classification_icon_combo.setCurrentIndex(0)
+        self.classification_color_edit.setText("#9E9E9E")
+        self._classification_color_typed()
+        self.classification_code_edit.setFocus()
+
     def save_classification(self):
         if self.client is None:
             return
@@ -1337,7 +1354,7 @@ class GisSyncDock(QDockWidget):
                 self.download_plan_combo.setCurrentIndex(index)
             self.download_plan_combo.blockSignals(False)
             label = self.download_plan_field.layout().itemAt(0).widget()
-            label.setText("Plan" if dataset_id == "clup" else "Hazard category")
+            label.setText("Plan" if dataset_id == "clup" else "Type")
         self.download_plan_field.setVisible(show)
 
     def _download_plan_type(self):
@@ -1728,7 +1745,7 @@ class GisSyncDock(QDockWidget):
                 self.create_plan_combo.setCurrentIndex(index)
             self.create_plan_combo.blockSignals(False)
             label = self.create_plan_field.layout().itemAt(0).widget()
-            label.setText("Plan" if dataset == "clup" else "Hazard category")
+            label.setText("Plan" if dataset == "clup" else "Type")
         self.create_plan_field.setVisible(show)
 
     def _create_plan_type(self):

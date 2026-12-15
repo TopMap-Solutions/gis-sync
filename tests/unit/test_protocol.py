@@ -243,9 +243,9 @@ class SubmissionProtocolTest(unittest.TestCase):
         })
         self.assertEqual(["business_permits"], capabilities["datasets"])
 
-    def test_year_is_required_and_range_checked(self):
-        with self.assertRaises(ProtocolError):
-            validate_feature("parcels", _parcel_feature(year=None))
+    def test_year_may_be_blank_but_is_range_checked_when_supplied(self):
+        clean = validate_feature("parcels", _parcel_feature(year=None))
+        self.assertNotIn("year", clean["properties"])
         with self.assertRaises(ProtocolError):
             validate_feature("parcels", _parcel_feature(year=1800))
 
@@ -324,13 +324,15 @@ class SubmissionProtocolTest(unittest.TestCase):
         self.assertNotIn("id", clean["properties"])
         self.assertEqual("BLDG-1", clean["properties"]["building_id"])
 
-    def test_validate_feature_requires_geometry_and_required_fields(self):
+    def test_validate_feature_requires_geometry_but_allows_blank_attributes(self):
         missing_geom = _building_feature()
         missing_geom["geometry"] = None
         with self.assertRaises(ProtocolError):
             validate_feature("buildings", missing_geom)
-        with self.assertRaises(ProtocolError):
-            validate_feature("buildings", _building_feature(barangay_name=""))
+        feature = _building_feature(building_id="", barangay_name="", owner_name="")
+        clean = validate_feature("buildings", feature)
+        self.assertNotIn("building_id", clean["properties"])
+        self.assertNotIn("barangay_name", clean["properties"])
 
     def test_owner_is_optional(self):
         clean_building = validate_feature(

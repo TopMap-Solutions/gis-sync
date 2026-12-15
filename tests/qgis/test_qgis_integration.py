@@ -127,7 +127,7 @@ class LayerLoaderTest(unittest.TestCase):
         parcel_index = layer.fields().indexFromName("parcel_id")
         auto_area = layer.fields().indexFromName("area_auto_sqm")
         year_index = layer.fields().indexFromName("year")
-        self.assertEqual("Parcel ID *", layer.attributeAlias(parcel_index))
+        self.assertEqual("Parcel ID", layer.attributeAlias(parcel_index))
         self.assertTrue(layer.editFormConfig().readOnly(auto_area))
         self.assertTrue(layer.editFormConfig().readOnly(year_index))
         self.assertIn("transform($geometry", layer.defaultValueDefinition(auto_area).expression())
@@ -1041,6 +1041,8 @@ class PluginLifecycleTest(unittest.TestCase):
         dock._populate_catalog()
         dock.dataset_combo.setCurrentIndex(dock.dataset_combo.findData("hazards"))
         self.assertFalse(dock.download_plan_field.isHidden())
+        label = dock.download_plan_field.layout().itemAt(0).widget()
+        self.assertEqual("Type", label.text())
         self.assertEqual(4, dock.download_plan_combo.count())
         self.assertEqual("flood", dock._download_hazard_category())
         dock.dataset_combo.setCurrentIndex(dock.dataset_combo.findData("buildings"))
@@ -1133,6 +1135,28 @@ class PluginLifecycleTest(unittest.TestCase):
         dock.classification_table.setRowCount(1)
         dock.classification_table.setItem(0, 0, item)
         self.assertFalse(item.flags() & Qt.ItemIsEditable)
+        dock.cleanup()
+        dock.deleteLater()
+
+    def test_new_classification_clears_sticky_selected_row(self):
+        dock = GisSyncDock(self.iface)
+        dock.classification_rows = [{
+            "id": 1, "code": "forest", "name": "Forest",
+            "color": "#228B22",
+        }]
+        dock.classification_table.setRowCount(1)
+        dock.classification_table.setItem(0, 0, QTableWidgetItem("forest"))
+        dock.classification_table.selectRow(0)
+        dock._classification_selected()
+        self.assertEqual("forest", dock.classification_code_edit.text())
+
+        dock.new_classification()
+
+        self.assertEqual([], dock.classification_table.selectionModel().selectedRows())
+        self.assertEqual("", dock.classification_code_edit.text())
+        self.assertEqual("", dock.classification_name_edit.text())
+        self.assertEqual("#9E9E9E", dock.classification_color_edit.text())
+        self.assertEqual("Update", dock.classification_save_button.text())
         dock.cleanup()
         dock.deleteLater()
 

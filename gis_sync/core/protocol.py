@@ -62,13 +62,11 @@ WRITABLE_FIELDS = {
     ),
 }
 REQUIRED_FIELDS = {
-    "parcels": ("year",),
-    "buildings": ("barangay_name", "year"),
-    "clup": ("year",),
-    "hazards": ("hazard_type", "year"),
-    "business_permits": (
-        "registered_name", "barangay_name", "address_line"
-    ),
+    "parcels": (),
+    "buildings": (),
+    "clup": (),
+    "hazards": ("hazard_type",),
+    "business_permits": (),
 }
 IDENTITY_FIELDS = {
     "parcels": "parcel_id", "buildings": "building_id", "clup": "zone_id",
@@ -82,9 +80,9 @@ NON_NEGATIVE_FIELDS = {
     "business_permits": ("year_started", "year_ended"),
 }
 
-# Datasets whose stable identifier is an internal code the plugin may generate,
-# with the short prefix to use. Datasets absent here (e.g. ``parcels``) carry a
-# real external identifier that must be typed, so they are never auto-filled.
+# Stable identifiers are server-owned.  The plugin retains ids on downloaded
+# features so edits and deletes can be matched, but new rows may leave them
+# blank and Central Hub assigns them when the submission is accepted.
 AUTO_IDENTIFIER_PREFIX = {}
 
 # Datasets whose zones are colored per category, with the attribute that names the
@@ -110,7 +108,7 @@ def classification_field(dataset):
 # submission contract. ``kind`` is deliberately toolkit-neutral.
 FIELD_DEFINITIONS = {
     "parcels": (
-        ("parcel_id", "Parcel ID", "text", True),
+        ("parcel_id", "Parcel ID", "text", False),
         ("pin", "Property Index Number (PIN)", "text", False),
         ("lot_number", "Lot Number", "text", False),
         ("block_number", "Block Number", "text", False),
@@ -118,7 +116,7 @@ FIELD_DEFINITIONS = {
         ("title_type", "Title Type", "text", False),
         ("title_number", "Title Number", "text", False),
         ("owner_name", "Owner", "text", False),
-        ("barangay_name", "Barangay", "text", True),
+        ("barangay_name", "Barangay", "text", False),
         ("flup_land_use", "FLUP", "readonly", False),
         ("clup_land_use", "CLUP", "readonly", False),
         ("zoning_ordinance", "Zoning Ordinance", "readonly", False),
@@ -128,7 +126,7 @@ FIELD_DEFINITIONS = {
         ("area_auto_sqm", "Auto Area (m²)", "readonly", False),
         ("area_declared", "Declared Area (m²)", "decimal", False),
         ("assessed_value", "Assessed Value", "decimal", False),
-        ("year", "Data Year", "readonly", True),
+        ("year", "Data Year", "readonly", False),
         ("remarks", "Remarks", "multiline", False),
     ),
     "buildings": tuple(
@@ -139,16 +137,16 @@ FIELD_DEFINITIONS = {
         for name in WRITABLE_FIELDS["buildings"]
     ),
     "clup": (
-        ("zone_id", "Zone ID", "text", True),
+        ("zone_id", "Zone ID", "text", False),
         ("zone_code", "Zone Code", "readonly", False),
         ("zone_name", "Zone Name", "zoning_classification", False),
         ("classification", "Classification", "hidden", False),
         ("ordinance_no", "Ordinance No.", "text", False),
-        ("year", "Plan Year", "readonly", True),
+        ("year", "Plan Year", "readonly", False),
         ("remarks", "Remarks", "multiline", False),
     ),
     "hazards": (
-        ("hazard_id", "Hazard ID", "text", True),
+        ("hazard_id", "Hazard ID", "text", False),
         ("classification_code", "Classification", "hazard_classification", True),
         ("hazard_type", "Hazard Type", "hidden", True),
         ("severity", "Severity", "hidden", False),
@@ -156,20 +154,20 @@ FIELD_DEFINITIONS = {
         ("classification_color", "Classification Color", "hidden", False),
         ("source_agency", "Source Agency", "text", False),
         ("barangay_name", "Barangay", "text", False),
-        ("year", "Data Year", "readonly", True),
+        ("year", "Data Year", "readonly", False),
         ("remarks", "Remarks", "multiline", False),
     ),
     "business_permits": (
-        ("account_number", "Account Number", "text", True),
-        ("registered_name", "Registered Name", "text", True),
+        ("account_number", "Account Number", "text", False),
+        ("registered_name", "Registered Name", "text", False),
         ("trade_name", "Trade Name", "text", False),
         ("ownership_type", "Ownership Type", "choice", False),
         ("office_type", "Office Type", "choice", False),
         ("status", "Status", "choice", False),
         ("year_started", "Year Started", "integer", False),
         ("year_ended", "Year Ended", "integer", False),
-        ("barangay_name", "Barangay", "text", True),
-        ("address_line", "Address", "text", True),
+        ("barangay_name", "Barangay", "text", False),
+        ("address_line", "Address", "text", False),
         ("category", "Category", "choice", False),
         ("line_of_business", "Line of Business", "text", False),
     ),
@@ -602,10 +600,10 @@ def build_submission(dataset, base_revision, features, note="", barangay=None,
                      year=None, city_mode=False, plan_type=None, choices=None):
     """Assemble a validated draft-submission payload.
 
-    Enforces the identity rule that matters for a cadastral hub: the stable
-    identifier (for example ``parcel_id``) is required and unique within the
-    batch, so a draft can never collapse two records onto one id. Parcels save
-    per barangay, so a ``barangay`` is required for that dataset.
+    Existing stable identifiers are checked for uniqueness within the batch.
+    New features may omit them because Central Hub assigns identifiers when it
+    accepts the submission. Parcels save per barangay, so a ``barangay`` is
+    required for that dataset.
 
     ``year`` is the version year chosen on the Create New tab. It is sent as a
     top-level field so the server records the new version under that exact year
