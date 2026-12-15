@@ -332,6 +332,15 @@ class SubmissionProtocolTest(unittest.TestCase):
         with self.assertRaises(ProtocolError):
             validate_feature("buildings", _building_feature(barangay_name=""))
 
+    def test_owner_is_optional(self):
+        clean_building = validate_feature(
+            "buildings", _building_feature(owner_name="")
+        )
+        self.assertNotIn("owner_name", clean_building["properties"])
+
+        clean_parcel = validate_feature("parcels", _parcel_feature(owner_name=""))
+        self.assertNotIn("owner_name", clean_parcel["properties"])
+
     def test_validate_feature_rejects_negative_numbers(self):
         with self.assertRaises(ProtocolError):
             validate_feature("buildings", _building_feature(height_m=-1))

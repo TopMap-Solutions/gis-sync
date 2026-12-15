@@ -21,6 +21,17 @@ class PluginMetadataTest(unittest.TestCase):
         icon_path = os.path.join(project_root, "gis_sync", parser.get("general", "icon"))
         self.assertTrue(os.path.isfile(icon_path))
 
+    def test_business_marker_icons_are_bundled(self):
+        project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+        resources = os.path.join(project_root, "gis_sync", "resources")
+        for icon in ("coffee", "map-pin", "utensils"):
+            self.assertTrue(os.path.isfile(os.path.join(
+                resources, "lucide_icons", icon + ".svg"
+            )))
+            self.assertTrue(os.path.isfile(os.path.join(
+                resources, "lucide_icons_white", icon + ".svg"
+            )))
+
 
 if __name__ == "__main__":
     unittest.main()
